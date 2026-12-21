@@ -1,0 +1,31 @@
+{
+  "name": "jev-prototype",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/howler": "^2.2.13",
+    "@types/three": "^0.187.0",
+    "lil-gui": "^0.21.0",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "bitecs": "^0.4.0",
+    "howler": "^2.2.4",
+    "postprocessing": "^6.39.6",
+    "three": "^0.187.0"
+  }
+}

@@ -1,0 +1,64 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #010207; }
+#app { position: fixed; inset: 0; }
+canvas { display: block; }
+.game-canvas { position: absolute; inset: 0; touch-action: none; }
+.label-layer { position: absolute; inset: 0; pointer-events: none; }
+
+/* Holographic inventory floating beside the Core. */
+.holo-anchor {
+  font: 600 12px/1.2 ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  color: #bff4ff;
+  text-shadow: 0 0 6px rgba(80, 220, 255, 0.9);
+  pointer-events: none;
+  user-select: none;
+}
+.holo-inventory {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 4px 6px;
+  border-left: 2px solid rgba(110, 230, 255, 0.7);
+  background: linear-gradient(90deg, rgba(40, 160, 210, 0.22), rgba(40, 160, 210, 0));
+  min-width: 70px;
+}
+.holo-inventory:empty { display: none; }
+.holo-row { display: flex; align-items: center; gap: 6px; opacity: 0.92; transform-origin: left center; }
+.holo-row img { width: 16px; height: 16px; filter: drop-shadow(0 0 3px rgba(120, 230, 255, 0.8)); }
+.holo-name { opacity: 0.7; font-weight: 500; }
+.holo-count { margin-left: auto; padding-left: 8px; font-size: 13px; }
+.holo-row.empty { opacity: 0.35; }
+.holo-row.pop { animation: holo-pop 0.32s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.holo-row.pop .holo-count { animation: holo-glow 0.6s ease-out; }
+.holo-row.spend { animation: holo-spend 0.4s ease-out; }
+@keyframes holo-pop { 0% { transform: scale(1.35); } 100% { transform: scale(1); } }
+@keyframes holo-glow { 0% { color: #fff; text-shadow: 0 0 12px #fff; } 100% { } }
+@keyframes holo-spend { 0% { color: #ff9b6b; transform: translateX(4px); } 100% { transform: none; } }
+
+.holo-paused {
+  display: none;
+  margin-bottom: 6px;
+  letter-spacing: 0.35em;
+  font-size: 14px;
+  color: #ffe7b0;
+  text-shadow: 0 0 8px rgba(255, 190, 90, 0.9);
+  animation: holo-blink 1.6s ease-in-out infinite;
+}
+.holo-paused.on { display: block; }
+@keyframes holo-blink { 50% { opacity: 0.35; } }
+
+/* Cost readout next to the placement ghost. */
+.ghost-cost {
+  display: flex;
+  gap: 8px;
+  padding: 3px 7px;
+  font: 700 13px/1 ui-monospace, Menlo, Consolas, monospace;
+  color: #d9ffe8;
+  text-shadow: 0 0 6px rgba(80, 255, 160, 0.8);
+  background: rgba(10, 30, 24, 0.45);
+  border-left: 2px solid rgba(110, 255, 170, 0.7);
+  pointer-events: none;
+}
+.ghost-cost .cost-item { display: flex; align-items: center; gap: 3px; }
+.ghost-cost img { width: 16px; height: 16px; }
+.ghost-cost.unaffordable { filter: grayscale(0.85); opacity: 0.75; }
+.ghost-cost .short b { color: #ff7a6b; text-shadow: 0 0 6px rgba(255, 80, 60, 0.9); }
