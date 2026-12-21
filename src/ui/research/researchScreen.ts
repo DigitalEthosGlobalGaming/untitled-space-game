@@ -10,7 +10,8 @@
  * queues it (or starts it when nothing is being researched). Ctrl-click queues directly.
  * Drag to pan, wheel to zoom. Keyboard / controller: arrow keys move between connected nodes,
  * Enter does what the Research button does, Ctrl+Enter (or Q) queues it, Delete removes it from the queue,
- * Esc / R closes. Every action is a command (`research.start` / `research.queue` /
+ * Esc / R closes. The Codex button (or C / gamepad Y) swaps the tree for the item codex
+ * (codexPanel.ts). Every action is a command (`research.start` / `research.queue` /
  * `research.dequeue`); the screen only reads sim state.
  */
 import { isResearchAvailable, isResearchRevealed } from '../../content/research';
@@ -19,6 +20,7 @@ import type { Game } from '../../game/game';
 import type { CommandPayloads, CommandType } from '../../net/commands';
 import { button, costChip, h, icon } from '../menus/dom';
 import { itemName } from '../menus/inspect';
+import { CodexPanel } from './codexPanel';
 import { describeEffects } from './describe';
 import { branchAngle, layoutResearch, RING_PX, type NodeLayout } from './treeLayout';
 
@@ -39,10 +41,20 @@ export class ResearchScreen {
   private readonly nodesLayer: HTMLElement;
   private readonly detail: HTMLElement;
   private readonly queueList: HTMLElement;
+  private readonly side: HTMLElement;
+  private readonly hint: HTMLElement;
+  private readonly codex: CodexPanel;
+  private readonly codexBtn: HTMLButtonElement;
+  private codexOpen = false;
   private readonly layout: Map<string, NodeLayout>;
   private readonly nodeEls = new Map<string, HTMLButtonElement>();
   /** Nodes the player has already seen revealed (new ones animate in). */
   private readonly seen = new Set<string>();
+  /**
+   * Nodes hinted at since the tree was last open (T100: a new item, a test's revealed research):
+   * they glow until the player has had the tree open.
+   */
+  private readonly hinted = new Set<string>();
   private _open = false;
   private selected: string | null = null;
   private panX = 0;
@@ -53,6 +65,7 @@ export class ResearchScreen {
   private t = 0;
   private drag: { id: number; x: number; y: number; moved: boolean } | null = null;
   private suppressClick = false;
+  private readonly listeners = new AbortController();
 
   constructor(parent: HTMLElement, game: Game, send: Send) {
     this.game = game;
@@ -68,12 +81,11 @@ export class ResearchScreen {
 
     const header = h('div', 'rs-header');
     const close = button('×', () => this.onClose?.(), 'holo-btn menu-close');
-    close.title = 'Close (Esc / R)';
-    header.append(
-      h('span', 'rs-title', 'RESEARCH'),
-      h('span', 'holo-hint', 'click: details · ctrl-click: queue · drag: pan · wheel: zoom · arrows + Enter · Esc closes'),
-      close,
-    );
+    close.title = 'Close (Esc)';
+    this.hint = h('span', 'holo-hint', 'click: details · ctrl-click: queue · drag: pan · wheel: zoom · arrows + Enter · Esc closes');
+    this.codexBtn = button('Codex', () => this.toggleCodex(), 'holo-btn small rs-codex-btn');
+    this.codexBtn.title = 'Every item the station has found';
+    header.append(h('span', 'rs-title', 'RESEARCH'), this.codexBtn, this.hint, close);
 
     this.viewport = h('div', 'rs-viewport');
     this.world = h('div', 'rs-world');
@@ -89,10 +101,16 @@ export class ResearchScreen {
     this.queueList = h('div', 'rs-queue');
     side.append(this.detail, h('div', 'menu-section'), qhead, this.queueList);
 
-    this.root.append(this.viewport, header, side);
+    this.side = side;
+    this.codex = new CodexPanel(game);
+    this.root.append(this.viewport, this.codex.root, header, side);
     parent.append(this.root);
     this.bindPointer();
-    window.addEventListener('keydown', (e) => this.onKey(e));
+    window.addEventListener('keydown', (e) => this.onKey(e), { signal: this.listeners.signal });
+  }
+
+  dispose(): void {
+    this.listeners.abort();
   }
 
   /** Called by the close button (the controller decides how closing works). */
@@ -102,11 +120,25 @@ export class ResearchScreen {
     return this._open;
   }
 
+  /** Light up nodes (they glow next time the tree is open). */
+  glow(ids: readonly string[]): void {
+    for (const id of ids) if (this.game.sim.registry.research.tryGet(id)) this.hinted.add(id);
+    this.sig = '';
+  }
+
+  /** Whether any node is waiting to be seen (the toolbar button pulses meanwhile). */
+  get hasHints(): boolean {
+    return this.hinted.size > 0;
+  }
+
   setOpen(open: boolean): void {
     if (open === this._open) return;
     this._open = open;
     this.root.style.display = open ? '' : 'none';
     if (!open) {
+      this.setCodex(false);
+      // Seen: the glow ends once the tree has been open.
+      this.hinted.clear();
       if (this.root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
       return;
     }
@@ -123,12 +155,37 @@ export class ResearchScreen {
     this.setOpen(!this._open);
   }
 
+  /** Swap between the tree and the item codex. */
+  toggleCodex(): void {
+    this.setCodex(!this.codexOpen);
+  }
+
+  /** One step back (from the codex to the tree). False if there is nowhere to go back to. */
+  back(): boolean {
+    if (!this.codexOpen) return false;
+    this.setCodex(false);
+    return true;
+  }
+
+  private setCodex(open: boolean): void {
+    if (open === this.codexOpen) return;
+    this.codexOpen = open;
+    this.viewport.style.display = this.side.style.display = this.hint.style.display = open ? 'none' : '';
+    this.codexBtn.classList.toggle('selected', open);
+    this.codex.setOpen(open);
+    if (!open && this._open) {
+      this.render();
+      this.focusSelected();
+    }
+  }
+
   update(dt: number): void {
     if (!this._open) return;
     this.t -= dt;
     if (this.t > 0) return;
     this.t = 0.2;
-    this.render();
+    if (this.codexOpen) this.codex.update();
+    else this.render();
   }
 
   // ------------------------------------------------------------------ state helpers
@@ -279,7 +336,7 @@ export class ResearchScreen {
   private nodeEl(d: ResearchDef): HTMLButtonElement {
     const st = this.status(d.id);
     const l = this.layout.get(d.id)!;
-    const el = h('button', `rs-node ${st}${d.prerequisites.length === 0 ? ' root' : ''}`);
+    const el = h('button', `rs-node ${st}${d.prerequisites.length === 0 ? ' root' : ''}${this.hinted.has(d.id) && st !== 'unlocked' ? ' glow' : ''}`);
     el.type = 'button';
     el.style.left = `${l.x}px`;
     el.style.top = `${l.y}px`;
@@ -450,7 +507,7 @@ export class ResearchScreen {
       this.panX += dx;
       this.panY += dy;
       this.applyTransform();
-    });
+    }, { signal: this.listeners.signal });
     const end = (e: PointerEvent) => {
       const d = this.drag;
       if (!d || d.id !== e.pointerId) return;
@@ -462,8 +519,8 @@ export class ResearchScreen {
         setTimeout(() => (this.suppressClick = false), 0);
       }
     };
-    window.addEventListener('pointerup', end);
-    window.addEventListener('pointercancel', end);
+    window.addEventListener('pointerup', end, { signal: this.listeners.signal });
+    window.addEventListener('pointercancel', end, { signal: this.listeners.signal });
     vp.addEventListener(
       'wheel',
       (e) => {
@@ -486,6 +543,7 @@ export class ResearchScreen {
 
   private onKey(e: KeyboardEvent): void {
     if (!this._open) return;
+    if (this.codexOpen) return this.codex.onKey(e);
     const t = e.target as HTMLElement | null;
     if (t && t.tagName === 'INPUT') return;
     // Buttons inside the side panel keep normal focus behaviour for Enter.

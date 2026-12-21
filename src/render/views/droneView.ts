@@ -2,6 +2,8 @@
  * Ground drones: a small rover per drone, interpolated between sim ticks, facing its heading.
  * Shows what it carries (item icon), a work beam + sparks while building / repairing /
  * deconstructing, a charging glow, and a blinking red light when its battery is low.
+ * A drone pushed by a venting breach (T102; `skid`, set by AirView) leans into the push; its
+ * slide itself is the interpolated sim position.
  */
 import * as THREE from 'three';
 import type { Game } from '../../game/game';
@@ -34,6 +36,9 @@ interface DroneObj {
   /** Eased 0..1 walk-bob amplitude (the sim's 'move' flag flickers for a tick at waypoints). */
   bob: number;
   sparkT: number;
+  /** Eased lean (radians about x / z) while skidding. */
+  leanX: number;
+  leanZ: number;
 }
 
 export class DroneView {
@@ -47,6 +52,8 @@ export class DroneView {
   private readonly game: Game;
   private readonly particles: Particles;
   private time = 0;
+  /** Drones being pushed toward a breach: push direction (world x / z, unit) and strength 0..1. */
+  readonly skid = new Map<number, { x: number; z: number; k: number }>();
   /** Outline every drone (e.g. while the drone counter is hovered). */
   highlightAll = false;
   private readonly highlight: HighlightBoxes;
@@ -105,7 +112,7 @@ export class DroneView {
     beam.visible = false;
     root.add(body, cargo, light, glow);
     this.group.add(root, beam);
-    return { root, body, cargo, cargoItem: '', light, glow, beam, yaw: 0, bob: 0, sparkT: 0 };
+    return { root, body, cargo, cargoItem: '', light, glow, beam, yaw: 0, bob: 0, sparkT: 0, leanX: 0, leanZ: 0 };
   }
 
   update(alpha: number, dt: number): void {
@@ -138,6 +145,15 @@ export class DroneView {
       o.bob += ((m?.activity === 'move' ? 1 : 0) - o.bob) * (1 - Math.exp(-10 * dt));
       o.root.position.set(x, o.bob * Math.abs(Math.sin(this.time * 18 + eid)) * 0.03, z);
       o.root.scale.setScalar(Math.min(1, o.root.scale.x + dt * 4));
+      // Skid: the top leans with the push (wheels dragged behind), with a little shudder.
+      const sk = this.skid.get(eid);
+      const shudder = sk ? 1 + 0.25 * Math.sin(this.time * 41 + eid) : 0;
+      const wantX = sk ? sk.z * 0.38 * sk.k * shudder : 0;
+      const wantZ = sk ? -sk.x * 0.38 * sk.k * shudder : 0;
+      const ease = 1 - Math.exp(-12 * dt);
+      o.leanX += (wantX - o.leanX) * ease;
+      o.leanZ += (wantZ - o.leanZ) * ease;
+      o.root.rotation.set(o.leanX, 0, o.leanZ);
       o.yaw = lerpAngle(o.yaw, m?.heading ?? o.yaw, 1 - Math.exp(-12 * dt));
       o.body.rotation.y = o.yaw;
 

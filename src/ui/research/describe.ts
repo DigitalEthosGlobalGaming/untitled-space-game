@@ -4,6 +4,7 @@ import type { ModifierSpec, ResearchDef } from '../../content/types';
 
 const STAT_NAMES: Record<string, string> = {
   beamRange: 'beam range',
+  catchRadius: 'catch radius',
   beamSpeed: 'pull speed',
   beamStrength: 'beam strength',
   beamCapacity: 'beam targets',

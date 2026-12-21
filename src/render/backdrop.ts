@@ -213,6 +213,11 @@ export class Backdrop {
     this.update(0);
   }
 
+  /** Centre of the planet (world). */
+  get planetPosition(): THREE.Vector3 {
+    return this.planet.position;
+  }
+
   update(dt: number): void {
     this.time += dt;
     this.planet.rotation.y += dt * 0.004;
@@ -231,13 +236,15 @@ export class Backdrop {
 
   /**
    * Fit the sun's shadow camera to the visible ground: centred on `center` (the view's ground
-   * point), covering `radius`. Snapped to shadow texels so panning doesn't shimmer.
+   * point), covering `radius`. Snapped to shadow texels so panning doesn't shimmer. Returns
+   * whether the shadow camera moved (the shadow map must be redrawn).
    */
-  fitShadow(center: THREE.Vector3, radius: number): void {
+  fitShadow(center: THREE.Vector3, radius: number): boolean {
     const sun = this.sun;
-    if (!sun.castShadow) return;
+    if (!sun.castShadow) return false;
     const r = Math.max(8, Math.ceil(radius / 4) * 4); // quantised: fewer projection updates
     const cam = sun.shadow.camera;
+    let moved = false;
     if (cam.right !== r) {
       cam.left = -r;
       cam.right = r;
@@ -246,11 +253,16 @@ export class Backdrop {
       cam.near = 1;
       cam.far = 200;
       cam.updateProjectionMatrix();
+      moved = true;
     }
     const texel = (2 * r) / sun.shadow.mapSize.x;
-    this.shadowCenter.set(Math.round(center.x / texel) * texel, 0, Math.round(center.z / texel) * texel);
+    const x = Math.round(center.x / texel) * texel;
+    const z = Math.round(center.z / texel) * texel;
+    if (x === this.shadowCenter.x && z === this.shadowCenter.z && !moved) return false;
+    this.shadowCenter.set(x, 0, z);
     sun.target.position.copy(this.shadowCenter);
     sun.position.copy(this.sunDir).multiplyScalar(80).add(this.shadowCenter);
+    return true;
   }
 
   /** Keep the starfield centred on the camera (infinitely far). */

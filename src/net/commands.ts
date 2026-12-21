@@ -79,7 +79,7 @@ export function makeCommand<K extends CommandType>(
   return { type, playerId, tick, data };
 }
 
-/** Minimal structural check for untrusted/network input (co-op is trusted, so shape only). */
+/** Minimal structural check for untrusted/network input (shape only; commandShapes.ts checks payloads from co-op clients). */
 export function isCommand(value: unknown): value is Command {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
@@ -121,6 +121,11 @@ export class CommandQueue<Ctx> {
 
   hasHandler(type: string): boolean {
     return this.handlers.has(type);
+  }
+
+  /** Every command type with a handler. */
+  types(): string[] {
+    return [...this.handlers.keys()];
   }
 
   enqueue(cmd: Command): void {

@@ -4,7 +4,7 @@ import { giveCore, makeTestGame, placeBuilt, send, steps } from '../../game/test
 import { makeCommand } from '../../net/commands';
 import { bump, getBox } from '../../sim/inventory/inventory';
 import { initRapier } from '../../sim/physics/rapier';
-import { itemName, pickDetails, pickStatus, type DetailRow } from './inspect';
+import { pickAt, pickDetails, pickStatus, pickValid, type DetailRow } from './inspect';
 
 beforeAll(async () => {
   await initRapier();
@@ -62,8 +62,9 @@ describe('inspect details (headless)', () => {
     expect(box.filter).toBe('circuit');
     const crate = { kind: 'building', eid } as const;
     const sec = pickDetails(g, crate).find((s) => s.title === 'Storage')!;
-    expect(sec.rows.filter((r) => r.kind === 'item')).toEqual([{ kind: 'item', item: 'scrap_plate', count: cap, cap }]);
-    expect(sec.rows).toContainEqual({ kind: 'text', label: 'filter', value: itemName(g, 'circuit') });
+    expect(sec.rows.filter((r) => r.kind === 'item')).toEqual([{ kind: 'item', item: 'scrap_plate', count: cap, cap, box: 'storage' }]);
+    // The filter shows on the filter buttons, not as a row (T88).
+    expect(sec.rows.some((r) => r.kind === 'text' && r.label === 'filter')).toBe(false);
     const st = pickStatus(g, crate);
     expect(st.icon).toEqual({ item: 'scrap_plate' });
     expect(st.label).toBe(`${cap}/${cap}`);
@@ -72,14 +73,21 @@ describe('inspect details (headless)', () => {
     const empty = placeBuilt(g, 'storage_crate', 25, 22);
     const esec = pickDetails(g, { kind: 'building', eid: empty }).find((s) => s.title === 'Storage')!;
     expect(esec.rows.some((r) => r.kind === 'item')).toBe(false);
-    expect(esec.rows).toContainEqual({ kind: 'text', label: 'filter', value: 'none' });
-    send(g, 'storage.configure', { entity: empty, filter: null });
-    g.sim.step();
-    expect(pickDetails(g, { kind: 'building', eid: empty }).find((s) => s.title === 'Storage')!.rows).toContainEqual({
-      kind: 'text',
-      label: 'filter',
-      value: 'any',
-    });
+    expect(esec.rows.some((r) => r.kind === 'text' && r.label === 'filter')).toBe(false);
     expect(pickStatus(g, { kind: 'building', eid: empty }).label).toBe('empty');
+  });
+});
+
+describe('platform picks (T111)', () => {
+  it('a bare platform is selectable; the starting station says it is permanent', () => {
+    const g = makeTestGame();
+    games.push(g);
+    const st = g.station;
+    const p = pickAt(g, st.tileCenterX(22), st.tileCenterZ(22), new Map());
+    expect(p).toEqual({ kind: 'platform', eid: st.grid.index(22, 22) });
+    expect(pickValid(g, p)).toBe(true);
+    const rows = pickDetails(g, p!).flatMap((s) => s.rows);
+    expect(rows.some((r) => r.kind === 'text' && r.value === 'part of the starting station')).toBe(true);
+    expect(pickAt(g, st.tileCenterX(2), st.tileCenterZ(2), new Map())).toBeNull(); // space
   });
 });

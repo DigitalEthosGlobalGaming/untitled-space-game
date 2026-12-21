@@ -101,7 +101,8 @@ export class NoPowerMarkers {
 const dimmed = new WeakMap<THREE.Material, THREE.Material>();
 const DIM_OF = 'noPowerDimOf';
 
-function dimOf(m: THREE.Material): THREE.Material {
+/** The cached dimmed clone of `m` (darker colour, emissive almost off). */
+export function dimOf(m: THREE.Material): THREE.Material {
   let d = dimmed.get(m);
   if (!d) {
     d = m.clone();

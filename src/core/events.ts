@@ -38,6 +38,12 @@ export interface SimEvent<M, K extends EventType<M> = EventType<M>> {
   tick: number;
 }
 
+/** Serializable event queue state. */
+export interface EventBusState {
+  pending: { type: string; payload: unknown; tick: number }[];
+  delivered: { type: string; payload: unknown; tick: number }[];
+}
+
 export type EventListener<M, K extends EventType<M>> = (payload: M[K], event: SimEvent<M, K>) => void;
 
 type AnyEvent<M> = { [K in EventType<M>]: SimEvent<M, K> }[EventType<M>];
@@ -111,6 +117,23 @@ export class EventBus<M extends object = SimEventMap> {
       for (const fn of this.anyListeners) fn(ev);
     }
     return batch;
+  }
+
+  /** Queued and last-delivered events: systems read the latter on the next tick, so snapshots keep both. */
+  getState(): EventBusState {
+    return structuredClone({ pending: this.pending, delivered: this.delivered }) as EventBusState;
+  }
+
+  /** Restore without calling listeners (they already saw the delivered ones). */
+  setState(s: EventBusState): void {
+    this.clear();
+    this.pending = structuredClone(s.pending) as AnyEvent<M>[];
+    this.delivered = structuredClone(s.delivered) as AnyEvent<M>[];
+    for (const ev of this.delivered) {
+      const list = this.byType.get(ev.type);
+      if (list) list.push(ev);
+      else this.byType.set(ev.type, [ev]);
+    }
   }
 
   /** Drop all queued and delivered events (e.g. after loading a save). */

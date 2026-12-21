@@ -3,10 +3,10 @@
  * in the Core pops a short "+N icon" chip that floats up and fades (amber "max" when that item
  * is at its cap). Stock levels themselves live in the Core's click panel, not here.
  */
+import type * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Game } from '../game/game';
 import type { ItemFlyers } from '../render/effects/itemFlyers';
-import type { StationView } from '../render/views/stationView';
 import { capOf, getBox } from '../sim/inventory/inventory';
 import { h, icon } from './menus/dom';
 
@@ -18,7 +18,8 @@ export class CoreHolo {
   private readonly paused: HTMLElement;
   private readonly chips: HTMLElement;
 
-  constructor(game: Game, flyers: ItemFlyers, station: StationView) {
+  /** `anchor`: a label root following the Core (RenderContext.labelAnchor(station.core)). */
+  constructor(game: Game, flyers: ItemFlyers, anchor: THREE.Object3D) {
     this.game = game;
     const wrap = h('div', 'holo-anchor');
     this.paused = h('div', 'holo-paused', 'PAUSED');
@@ -27,7 +28,7 @@ export class CoreHolo {
     this.object = new CSS2DObject(wrap);
     this.object.position.set(1.6, 2.2, -0.4);
     this.object.center.set(0, 1);
-    station.core.add(this.object);
+    anchor.add(this.object);
     const prev = flyers.onArrive;
     flyers.onArrive = (item, qty) => {
       prev?.(item, qty);

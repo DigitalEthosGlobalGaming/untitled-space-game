@@ -59,6 +59,8 @@ export interface ResearchStateData {
   /** Items delivered toward the active node. */
   delivered: Record<string, number>;
   discoveredItems: string[];
+  /** Parent tests passed (research reveal gates). Absent in older saves. */
+  passedTests?: string[];
 }
 
 export class ResearchState implements ResearchView {
@@ -67,12 +69,17 @@ export class ResearchState implements ResearchView {
   active: string | null = null;
   delivered: Record<string, number> = {};
   discoveredItems = new Set<string>();
+  /** Parent tests passed: research nodes gated by `testPassed` reveal once their test is in here. */
+  passedTests = new Set<string>();
 
   isUnlocked(id: string): boolean {
     return this.unlocked.has(id);
   }
   isItemDiscovered(item: string): boolean {
     return this.discoveredItems.has(item);
+  }
+  isTestPassed(id: string): boolean {
+    return this.passedTests.has(id);
   }
   save(): ResearchStateData {
     return {
@@ -81,6 +88,7 @@ export class ResearchState implements ResearchView {
       active: this.active,
       delivered: { ...this.delivered },
       discoveredItems: [...this.discoveredItems],
+      passedTests: [...this.passedTests],
     };
   }
   load(d: ResearchStateData): void {
@@ -89,6 +97,7 @@ export class ResearchState implements ResearchView {
     this.active = d.active;
     this.delivered = { ...d.delivered };
     this.discoveredItems = new Set(d.discoveredItems);
+    this.passedTests = new Set(d.passedTests ?? []);
   }
 }
 
@@ -219,7 +228,7 @@ export class Sim {
           output: Array.from({ length: b.outputSlots }, () => null),
         });
       }
-      if (b.powerStorage) addComponent(w, eid, Battery, { charge: 0, capacity: b.powerStorage });
+      // Buildings hold no ECS Battery: stored energy (powerStorage) lives in the PowerGrid (T91).
     } else if (kind === 'robot') {
       const r = this.registry.robots.get(defId);
       def = r;

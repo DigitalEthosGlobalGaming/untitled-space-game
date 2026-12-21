@@ -5,7 +5,7 @@
  * - bottom-left corner: Overlays, which pops a small submenu upward listing the data overlays
  *   (Power V, Atmosphere O; mutually exclusive, pick the active one again for off), with the
  *   active overlay's legend beside it;
- * - top-left corner: Research (R), the tech tree.
+ * - top-left corner: Research (R), the tech tree; Production (G) and the station Log (L), icons only.
  *
  * Buttons don't act directly: they tap the same input action as their hotkey, so mouse,
  * keyboard, gamepad and focus navigation all share one path. Each group is a role="toolbar" with
@@ -14,14 +14,15 @@
  */
 import { O2_STOPS, ROOM_OPEN, type OverlayKind } from '../../render/views/overlayView';
 import type { ButtonAction } from '../input/actions';
+import { keyBadge, keyTitle } from '../input/keyHints';
 import { arrowNav, button, h, svgIcon } from './dom';
 
 /** Overlay types in the Overlays submenu (add new overlays here). */
-const OVERLAYS: { kind: Exclude<OverlayKind, 'none'>; label: string; key: string; action: ButtonAction; icon: string }[] = [
-  { kind: 'power', label: 'Power', key: 'V', action: 'overlayPower', icon: 'power' },
-  { kind: 'atmosphere', label: 'Atmosphere', key: 'O', action: 'overlayAtmos', icon: 'atmosphere' },
-  { kind: 'rooms', label: 'Rooms', key: 'M', action: 'overlayRooms', icon: 'construct' },
-  { kind: 'collectors', label: 'Collectors', key: 'T', action: 'overlayCollectors', icon: 'collecting' },
+const OVERLAYS: { kind: Exclude<OverlayKind, 'none'>; label: string; action: ButtonAction; icon: string }[] = [
+  { kind: 'power', label: 'Power', action: 'overlayPower', icon: 'power' },
+  { kind: 'atmosphere', label: 'Atmosphere', action: 'overlayAtmos', icon: 'atmosphere' },
+  { kind: 'rooms', label: 'Rooms', action: 'overlayRooms', icon: 'construct' },
+  { kind: 'collectors', label: 'Collectors', action: 'overlayCollectors', icon: 'collecting' },
 ];
 
 export interface ToolbarState {
@@ -29,6 +30,8 @@ export interface ToolbarState {
   deconstruct: boolean;
   overlay: OverlayKind;
   researchOpen: boolean;
+  /** Open statistics panel, if any. */
+  statsPanel?: 'production' | 'log' | null;
 }
 
 export class Toolbar {
@@ -49,14 +52,14 @@ export class Toolbar {
 
   constructor(parent: HTMLElement, tap: (a: ButtonAction) => void) {
     const stop = (el: HTMLElement) => el.addEventListener('pointerdown', (e) => e.stopPropagation());
-    const toolBtn = (id: string, label: string, key: string, action: ButtonAction, iconKind: string, cls = '') => {
+    const toolBtn = (id: string, label: string, action: ButtonAction, iconKind: string, cls = '') => {
       const b = button('', () => tap(action), `holo-btn toolbar-btn${cls}`);
-      b.title = key ? `${label} (${key})` : label;
+      keyTitle(b, label, action);
       b.setAttribute('aria-label', label);
       const ic = svgIcon(iconKind, 'toolbar-icon');
       const lab = h('span', 'toolbar-label', label);
       b.append(ic, lab);
-      if (key) b.append(h('kbd', undefined, key));
+      b.append(keyBadge(action));
       this.buttons.set(id, b);
       return { b, ic, lab };
     };
@@ -66,7 +69,7 @@ export class Toolbar {
     this.root.setAttribute('role', 'toolbar');
     this.root.setAttribute('aria-label', 'Tools');
     stop(this.root);
-    this.root.append(toolBtn('construct', 'Construct', 'C', 'buildMenu', 'construct').b, toolBtn('deconstruct', 'Deconstruct', 'X', 'deconstruct', 'deconstruct', ' decon').b);
+    this.root.append(toolBtn('construct', 'Construct', 'buildMenu', 'construct').b, toolBtn('deconstruct', 'Deconstruct', 'deconstruct', 'deconstruct', ' decon').b);
     arrowNav(this.root);
 
     // Bottom-left: overlays button (+ legend beside it).
@@ -75,7 +78,7 @@ export class Toolbar {
     ovBar.setAttribute('role', 'toolbar');
     ovBar.setAttribute('aria-label', 'Overlays');
     stop(ovBar);
-    const ov = toolBtn('overlays', 'Overlays', '', 'overlayMenu', 'overlays');
+    const ov = toolBtn('overlays', 'Overlays', 'overlayMenu', 'overlays');
     ov.b.setAttribute('aria-haspopup', 'menu');
     ov.b.append(h('span', 'toolbar-caret', '▴'));
     this.overlayLabel = ov.lab;
@@ -89,9 +92,14 @@ export class Toolbar {
     // Top-left: research.
     this.researchCorner = h('div', 'holo-panel toolbar corner-bar research-corner');
     this.researchCorner.setAttribute('role', 'toolbar');
-    this.researchCorner.setAttribute('aria-label', 'Research');
+    this.researchCorner.setAttribute('aria-label', 'Research, production and log');
     stop(this.researchCorner);
-    this.researchCorner.append(toolBtn('research', 'Research', 'R', 'research', 'research').b);
+    this.researchCorner.append(
+      toolBtn('research', 'Research', 'research', 'research').b,
+      toolBtn('production', 'Production', 'production', 'rates', ' icon-only').b,
+      toolBtn('log', 'Station log', 'log', 'log', ' icon-only').b,
+    );
+    arrowNav(this.researchCorner);
 
     // Overlays submenu (pops up above the Overlays button).
     this.overlayMenu = h('div', 'holo-panel toolbar-popup');
@@ -105,7 +113,7 @@ export class Toolbar {
         tap(o.action);
       }, 'holo-btn popup-item');
       b.setAttribute('role', 'menuitemradio');
-      b.append(svgIcon(o.icon, 'toolbar-icon'), h('span', 'popup-name', o.label), h('kbd', undefined, o.key));
+      b.append(svgIcon(o.icon, 'toolbar-icon'), h('span', 'popup-name', o.label), keyBadge(o.action));
       this.overlayBtns.set(o.kind, b);
       this.overlayMenu.append(b);
     }
@@ -159,12 +167,20 @@ export class Toolbar {
     this.overlayMenu.style.display = 'none';
   }
 
+  /** A soft pulse on a button (T100: something new to look at), until `on` is false. */
+  setPulse(id: string, on: boolean): void {
+    const b = this.buttons.get(id);
+    if (b && b.classList.contains('pulse') !== on) b.classList.toggle('pulse', on);
+  }
+
   /** Reflect the active tool / overlay (cheap: class toggles only). */
   update(s: ToolbarState): void {
     this.buttons.get('construct')!.classList.toggle('selected', s.paletteOpen);
     this.buttons.get('deconstruct')!.classList.toggle('selected', s.deconstruct);
     this.buttons.get('overlays')!.classList.toggle('selected', s.overlay !== 'none' || this.overlayMenuOpen);
     this.buttons.get('research')!.classList.toggle('selected', s.researchOpen);
+    this.buttons.get('production')!.classList.toggle('selected', s.statsPanel === 'production');
+    this.buttons.get('log')!.classList.toggle('selected', s.statsPanel === 'log');
     for (const b of this.buttons.values()) b.setAttribute('aria-pressed', String(b.classList.contains('selected')));
     if (s.overlay !== this.shownOverlay) {
       this.shownOverlay = s.overlay;

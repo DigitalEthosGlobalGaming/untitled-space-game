@@ -1,6 +1,7 @@
 // Tractor beams: emitters lock debris and pull it toward a hopper point with a force-limited
 // spring-damper (a velocity servo). Several emitters on one target pool their max force.
 // Manual emitters take targets from player commands; automated arrays pick targets by a score.
+import { hypot } from '../../core/dmath.ts';
 import { STATE_STRIDE, type PhysicsWorld } from '../physics/physicsWorld.ts';
 import type { DebrisField } from './debrisField.ts';
 import type { SalvageTuning } from './tuning.ts';
@@ -267,7 +268,7 @@ export class TractorSystem {
 
       // Velocity servo == spring-damper toward the hopper, force-limited.
       const hx = lead.hopperX - x, hz = lead.hopperZ - z;
-      const dist = Math.hypot(hx, hz);
+      const dist = hypot(hx, hz);
       // With a standoff, the target stops on a ring (standoff + its own radius) around the hopper point.
       const stop = lead.hopperStandoff > 0 ? lead.hopperStandoff + this.targetRadius(id) : 0;
       const desired = Math.min(pullSpeed, t.beamApproachGain * Math.max(0, dist - stop));
@@ -275,7 +276,7 @@ export class TractorSystem {
       const k = mass / t.beamResponseTime;
       let fx = k * (hx * inv - vx);
       let fz = k * (hz * inv - vz);
-      const fmag = Math.hypot(fx, fz);
+      const fmag = hypot(fx, fz);
       lock.strain = avail > 0 ? fmag / avail : Infinity;
       if (fmag > pullForce) {
         const sc = pullForce / fmag;
@@ -319,7 +320,8 @@ export class TractorSystem {
         let bestScore = -Infinity;
         for (let i = 0; i < list.length; i++) {
           const d = list[i];
-          if (e.targets.includes(d.id)) continue;
+          // Glinting pieces are the player's; a piece being tugged is on its way to the Core.
+          if (d.prize || d.tug || e.targets.includes(d.id)) continue;
           // One automatic array per piece: never pile onto a piece another collector already pulls.
           if (this.locks.get(d.id)?.emitterIds.some((id) => this.byId.get(id)?.mode === 'auto')) continue;
           const slot = this.physics.slotOf(d.id);

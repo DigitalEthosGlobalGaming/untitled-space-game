@@ -1,11 +1,13 @@
 // Plane-locked, zero-g Rapier wrapper for the fixed-tick sim.
 // - Bodies are keyed by numeric entity id; all gameplay is on the XZ plane (Y translation and X/Z
 //   rotation locked, so bodies only spin around Y).
-// - Hull walls are static cuboid colliders built from tile rects.
+// - Hull walls are static cuboid colliders built from tile rects, grouped per caller-defined
+//   chunk (one fixed body per chunk) so a grid edit rebuilds only the chunks it touched.
 // - Contact-force events between bodies and walls are drained every step into flat typed arrays.
 // - State is read back into Float64 arrays after each step (sim reads these, never Rapier objects),
 //   and a Float32 prev+current snapshot is produced for the renderer to interpolate.
 // Never imports three.js.
+import { atan2, cos, sin } from '../../core/dmath.ts';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import { initRapier, rapierSync, type Rapier } from './rapier.ts';
 
@@ -132,10 +134,15 @@ export class PhysicsWorld {
   private readonly entityByCollider = new Map<number, number>();
   private readonly colliderByEntity = new Map<number, number>();
 
-  // Walls.
-  private walls: WallRect[] = [];
-  private wallBodies: RigidBody[] = [];
-  private readonly wallIndexByCollider = new Map<number, number>();
+  // Walls: one fixed body per chunk key, one cuboid collider per rect.
+  private wallChunks = new Map<number, WallChunk>();
+  /** Chunk keys in ascending order (iteration order for queries; deterministic). */
+  private wallKeys: number[] = [];
+  /** Flattened rects of every chunk (key order); rebuilt lazily after a change. */
+  private wallFlat: WallRect[] | null = [];
+  private readonly wallByCollider = new Map<number, WallRect>();
+  /** Wall chunk bodies created since construction (for tests / perf counters). */
+  wallChunkBuilds = 0;
 
   // Station floor: one fixed body per chunk key, one cuboid collider per merged rect.
   private floorChunks = new Map<number, { rects: FloorRect[]; body: RigidBody }>();
@@ -203,7 +210,7 @@ export class PhysicsWorld {
     const rot = spec.rotY ?? 0;
     const desc = R.RigidBodyDesc.dynamic()
       .setTranslation(spec.x, 0, spec.z)
-      .setRotation({ x: 0, y: Math.sin(rot / 2), z: 0, w: Math.cos(rot / 2) })
+      .setRotation({ x: 0, y: sin(rot / 2), z: 0, w: cos(rot / 2) })
       .setLinvel(spec.vx ?? 0, 0, spec.vz ?? 0)
       .setAngvel({ x: 0, y: spec.angVel ?? 0, z: 0 })
       .enabledTranslations(true, false, true)
@@ -350,28 +357,74 @@ export class PhysicsWorld {
 
   // ---------------------------------------------------------------- walls
 
-  /** Replace all hull-wall colliders with one cuboid per rect. */
+  /** Replace all hull-wall colliders with one cuboid per rect (all in chunk 0). */
   setWalls(rects: readonly WallRect[]): void {
-    for (const b of this.wallBodies) this.world.removeRigidBody(b);
-    this.wallBodies = [];
-    this.wallIndexByCollider.clear();
-    this.walls = rects.map((r) => ({ id: r.id, tx: r.tx, tz: r.tz, w: r.w ?? 1, h: r.h ?? 1 }));
+    this.clearWalls();
+    this.setWallChunk(0, rects);
+  }
+
+  /**
+   * Replace the wall colliders of one chunk (`key` is the caller's chunk id). Empty `rects`
+   * removes the chunk. Other chunks' bodies are untouched.
+   */
+  setWallChunk(key: number, rects: readonly WallRect[]): void {
+    const old = this.wallChunks.get(key);
+    if (old) {
+      for (const h of old.colliders) this.wallByCollider.delete(h);
+      this.world.removeRigidBody(old.body);
+      this.wallChunks.delete(key);
+      this.wallKeys.splice(this.wallKeys.indexOf(key), 1);
+      this.wallFlat = null;
+    }
+    if (rects.length === 0) return;
     const R = this.R;
     const ts = this.tileSize;
-    for (let i = 0; i < this.walls.length; i++) {
-      const r = this.walls[i];
+    const body = this.world.createRigidBody(R.RigidBodyDesc.fixed());
+    const chunk: WallChunk = { rects: [], body, colliders: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
+    for (const src of rects) {
+      const r: WallRect = { id: src.id, tx: src.tx, tz: src.tz, w: src.w ?? 1, h: src.h ?? 1 };
       const hx = (r.w! * ts) / 2;
       const hz = (r.h! * ts) / 2;
-      const body = this.world.createRigidBody(
-        R.RigidBodyDesc.fixed().setTranslation(this.originX + r.tx * ts + hx, 0, this.originZ + r.tz * ts + hz),
-      );
       const col = this.world.createCollider(
-        R.ColliderDesc.cuboid(hx, this.wallHalfHeight, hz).setRestitution(0.2).setFriction(0.6),
+        R.ColliderDesc.cuboid(hx, this.wallHalfHeight, hz)
+          .setTranslation(this.originX + r.tx * ts + hx, 0, this.originZ + r.tz * ts + hz)
+          .setRestitution(0.2)
+          .setFriction(0.6),
         body,
       );
-      this.wallBodies.push(body);
-      this.wallIndexByCollider.set(col.handle, i);
+      chunk.rects.push(r);
+      chunk.colliders.push(col.handle);
+      this.wallByCollider.set(col.handle, r);
+      growBounds(chunk, r);
     }
+    this.wallChunks.set(key, chunk);
+    insertSorted(this.wallKeys, key);
+    this.wallFlat = null;
+    this.wallChunkBuilds++;
+  }
+
+  /** Remove every wall collider. */
+  clearWalls(): void {
+    for (const c of this.wallChunks.values()) this.world.removeRigidBody(c.body);
+    this.wallChunks.clear();
+    this.wallKeys = [];
+    this.wallByCollider.clear();
+    this.wallFlat = [];
+  }
+
+  /** Number of wall chunk bodies currently in the world. */
+  get wallChunkCount(): number {
+    return this.wallChunks.size;
+  }
+
+  /** Wall rects of one chunk (empty if absent). */
+  wallChunkRects(key: number): readonly WallRect[] {
+    return this.wallChunks.get(key)?.rects ?? [];
+  }
+
+  /** The Rapier body handle of a wall chunk (-1 if absent). Changes only when that chunk is rebuilt. */
+  wallChunkBody(key: number): number {
+    return this.wallChunks.get(key)?.body.handle ?? -1;
   }
 
   /**
@@ -428,8 +481,14 @@ export class PhysicsWorld {
     c?.setCollisionGroups(on ? BODY_SOLID : BODY_NO_FLOOR);
   }
 
+  /** Every wall rect (chunk key order, then insertion order). */
   get wallRects(): readonly WallRect[] {
-    return this.walls;
+    if (!this.wallFlat) {
+      const out: WallRect[] = [];
+      for (const k of this.wallKeys) for (const r of this.wallChunks.get(k)!.rects) out.push(r);
+      this.wallFlat = out;
+    }
+    return this.wallFlat;
   }
 
   /** Calls cb for every wall tile whose centre lies within `radius` of (cx, cz). */
@@ -445,17 +504,21 @@ export class PhysicsWorld {
     const maxTx = Math.floor((cx + radius - this.originX) / ts);
     const minTz = Math.floor((cz - radius - this.originZ) / ts);
     const maxTz = Math.floor((cz + radius - this.originZ) / ts);
-    for (const r of this.walls) {
-      const x0 = Math.max(r.tx, minTx);
-      const x1 = Math.min(r.tx + r.w! - 1, maxTx);
-      const z0 = Math.max(r.tz, minTz);
-      const z1 = Math.min(r.tz + r.h! - 1, maxTz);
-      for (let tz = z0; tz <= z1; tz++) {
-        for (let tx = x0; tx <= x1; tx++) {
-          const dx = this.originX + (tx + 0.5) * ts - cx;
-          const dz = this.originZ + (tz + 0.5) * ts - cz;
-          const d2 = dx * dx + dz * dz;
-          if (d2 <= r2) cb(r.id, tx, tz, Math.sqrt(d2));
+    for (const k of this.wallKeys) {
+      const c = this.wallChunks.get(k)!;
+      if (c.x1 < minTx || c.x0 > maxTx || c.z1 < minTz || c.z0 > maxTz) continue;
+      for (const r of c.rects) {
+        const x0 = Math.max(r.tx, minTx);
+        const x1 = Math.min(r.tx + r.w! - 1, maxTx);
+        const z0 = Math.max(r.tz, minTz);
+        const z1 = Math.min(r.tz + r.h! - 1, maxTz);
+        for (let tz = z0; tz <= z1; tz++) {
+          for (let tx = x0; tx <= x1; tx++) {
+            const dx = this.originX + (tx + 0.5) * ts - cx;
+            const dz = this.originZ + (tz + 0.5) * ts - cz;
+            const d2 = dx * dx + dz * dz;
+            if (d2 <= r2) cb(r.id, tx, tz, Math.sqrt(d2));
+          }
         }
       }
     }
@@ -529,18 +592,25 @@ export class PhysicsWorld {
         collider: this.colliderByEntity.get(this.ids[s]) ?? -1,
         mass: this.masses[s],
       })),
-      walls: this.walls.map((r, i) => ({ ...r, body: this.wallBodies[i].handle })),
+      walls: [],
+      wallChunks: this.wallKeys.map((key) => {
+        const c = this.wallChunks.get(key)!;
+        return { key, body: c.body.handle, rects: c.rects.map((r) => ({ ...r })), colliders: [...c.colliders] };
+      }),
       floors: [...this.floorChunks.entries()]
         .sort((a, b) => a[0] - b[0])
         .map(([key, c]) => ({ key, body: c.body.handle, rects: c.rects.map((r) => ({ ...r })) })),
-      wallColliders: [...this.wallIndexByCollider.entries()],
+      wallColliders: [],
       cur: Array.from(this.cur.subarray(0, n)),
       prev: Array.from(this.prev.subarray(0, n)),
     };
   }
 
-  /** Replace the whole physics world with a saved state. */
-  importState(st: PhysicsState): void {
+  /**
+   * Replace the whole physics world with a saved state. Saves from before chunked walls have their
+   * per-rect wall bodies dropped: the caller must rebuild the walls (returns false in that case).
+   */
+  importState(st: PhysicsState): boolean {
     const restored = this.R.World.restoreSnapshot(base64ToBytes(st.rapier));
     if (!restored) throw new Error('physics: Rapier snapshot restore failed');
     this.queue.clear();
@@ -570,14 +640,29 @@ export class PhysicsWorld {
     this.cur.set(st.cur);
     this.prev.set(st.prev);
 
-    this.walls = st.walls.map((w) => ({ id: w.id, tx: w.tx, tz: w.tz, w: w.w ?? 1, h: w.h ?? 1 }));
-    this.wallBodies = st.walls.map((w) => {
+    this.wallChunks.clear();
+    this.wallKeys = [];
+    this.wallByCollider.clear();
+    this.wallFlat = null;
+    for (const w of st.walls ?? []) {
+      // Legacy save: one body per wall rect. Drop them; the caller rebuilds the chunks.
       const body = this.world.getRigidBody(w.body);
-      if (!body) throw new Error('physics: wall body missing from snapshot');
-      return body;
-    });
-    this.wallIndexByCollider.clear();
-    for (const [h, i] of st.wallColliders) this.wallIndexByCollider.set(h, i);
+      if (body) this.world.removeRigidBody(body);
+    }
+    for (const wc of st.wallChunks ?? []) {
+      const body = this.world.getRigidBody(wc.body);
+      if (!body) throw new Error('physics: wall chunk body missing from snapshot');
+      const chunk: WallChunk = { rects: [], body, colliders: [...wc.colliders], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
+      wc.rects.forEach((src, i) => {
+        const r: WallRect = { id: src.id, tx: src.tx, tz: src.tz, w: src.w ?? 1, h: src.h ?? 1 };
+        chunk.rects.push(r);
+        this.wallByCollider.set(wc.colliders[i], r);
+        growBounds(chunk, r);
+      });
+      this.wallChunks.set(wc.key, chunk);
+      this.wallKeys.push(wc.key);
+    }
+    this.wallKeys.sort((a, b) => a - b);
     this.floorChunks.clear();
     for (const f of st.floors ?? []) {
       const body = this.world.getRigidBody(f.body);
@@ -585,6 +670,7 @@ export class PhysicsWorld {
       this.floorChunks.set(f.key, { rects: f.rects.map((r) => ({ ...r })), body });
     }
     this.hitCount = 0;
+    return st.wallChunks !== undefined || (st.walls ?? []).length === 0;
   }
 
   dispose(): void {
@@ -609,7 +695,7 @@ export class PhysicsWorld {
     const o = slot * STATE_STRIDE;
     this.cur[o] = t.x;
     this.cur[o + 1] = t.z;
-    this.cur[o + 2] = 2 * Math.atan2(q.y, q.w);
+    this.cur[o + 2] = 2 * atan2(q.y, q.w);
     this.cur[o + 3] = v.x;
     this.cur[o + 4] = v.z;
     this.cur[o + 5] = w.y;
@@ -618,18 +704,17 @@ export class PhysicsWorld {
   private handleForceEvent(e: TempContactForceEvent): void {
     const c1 = e.collider1();
     const c2 = e.collider2();
-    let wallIdx = this.wallIndexByCollider.get(c1);
+    let r = this.wallByCollider.get(c1);
     let entityId = this.entityByCollider.get(c2);
-    if (wallIdx === undefined || entityId === undefined) {
-      wallIdx = this.wallIndexByCollider.get(c2);
+    if (r === undefined || entityId === undefined) {
+      r = this.wallByCollider.get(c2);
       entityId = this.entityByCollider.get(c1);
     }
-    if (wallIdx === undefined || entityId === undefined) return; // body-body contact
+    if (r === undefined || entityId === undefined) return; // body-body contact
     const impulse = e.totalForceMagnitude() * this.world.timestep;
     if (impulse < this.minWallHitImpulse) return;
     const slot = this.slotById.get(entityId)!;
     const t = this.bodies[slot].translation();
-    const r = this.walls[wallIdx];
     const ts = this.tileSize;
     const tx = clampInt(Math.floor((t.x - this.originX) / ts), r.tx, r.tx + r.w! - 1);
     const tz = clampInt(Math.floor((t.z - this.originZ) / ts), r.tz, r.tz + r.h! - 1);
@@ -679,10 +764,14 @@ export interface PhysicsState {
   /** Base64 Rapier world snapshot. */
   rapier: string;
   bodies: { id: number; handle: number; collider: number; mass: number }[];
-  walls: (WallRect & { body: number })[];
+  /** Legacy (pre-chunk) per-rect wall bodies; always empty in new saves. */
+  walls?: (WallRect & { body: number })[];
+  /** Wall chunks (absent in saves from before chunked walls). */
+  wallChunks?: { key: number; body: number; rects: WallRect[]; colliders: number[] }[];
   /** Station floor chunks (absent in saves from before floors had colliders). */
   floors?: { key: number; body: number; rects: FloorRect[] }[];
-  wallColliders: [number, number][];
+  /** Legacy; always empty in new saves. */
+  wallColliders?: [number, number][];
   cur: number[];
   prev: number[];
 }
@@ -701,6 +790,31 @@ function base64ToBytes(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+interface WallChunk {
+  rects: WallRect[];
+  body: RigidBody;
+  /** Collider handle per rect (same order). */
+  colliders: number[];
+  /** Inclusive tile bounds of the chunk's rects (for radius queries). */
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+}
+
+function growBounds(c: WallChunk, r: WallRect): void {
+  c.x0 = Math.min(c.x0, r.tx);
+  c.z0 = Math.min(c.z0, r.tz);
+  c.x1 = Math.max(c.x1, r.tx + r.w! - 1);
+  c.z1 = Math.max(c.z1, r.tz + r.h! - 1);
+}
+
+function insertSorted(a: number[], v: number): void {
+  let i = a.length;
+  while (i > 0 && a[i - 1] > v) i--;
+  a.splice(i, 0, v);
 }
 
 function clampInt(v: number, lo: number, hi: number): number {

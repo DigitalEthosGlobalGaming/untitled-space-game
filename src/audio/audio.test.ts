@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { dbToGain, dbToSlider, sliderToGain, spatialize, VoiceLimiter } from './mix';
+import { BUS_DB_MAX, BUS_DB_MIN, busDbToGain, clampBusDb, dbToGain, dbToSlider, formatDb, gainToDb, humForPower, legacySliderToDb, muffleCutoff, sliderToGain, spatialize, VoiceLimiter } from './mix';
+import { crackleData } from './noiseSynth';
+import { defaultSettings, parseSettings } from './settings';
 import { cueFor, EVENT_CUES, SOUNDS } from './sounds';
 
 describe('VoiceLimiter', () => {
@@ -83,5 +85,68 @@ describe('mix helpers', () => {
     expect(spatialize(0, 20, 0)).toEqual({ gain: 1, pan: 0 });
     expect(spatialize(100, 20, 0).gain).toBe(0);
     expect(spatialize(5, 20, -2).pan).toBe(-1);
+  });
+});
+
+describe('bus sliders in dB (T107)', () => {
+  it('maps dB to gain with the bottom stop as silence', () => {
+    expect(busDbToGain(0)).toBe(1);
+    expect(busDbToGain(-6)).toBeCloseTo(0.501, 2);
+    expect(busDbToGain(BUS_DB_MIN)).toBe(0);
+    expect(busDbToGain(-100)).toBe(0);
+    expect(busDbToGain(100)).toBeCloseTo(dbToGain(BUS_DB_MAX));
+    expect(clampBusDb(Number.NaN)).toBe(BUS_DB_MIN);
+    expect(formatDb(-12)).toBe('−12 dB');
+    expect(formatDb(3)).toBe('+3 dB');
+    expect(formatDb(0)).toBe('0 dB');
+    expect(formatDb(BUS_DB_MIN)).toBe('off');
+  });
+
+  it('migrates old 0..1 sliders and ignores bad saved values', () => {
+    expect(legacySliderToDb(1)).toBeCloseTo(0);
+    expect(legacySliderToDb(0)).toBe(BUS_DB_MIN);
+    expect(legacySliderToDb(dbToSlider(-12))).toBeCloseTo(-12);
+    const fresh = parseSettings(null, null);
+    expect(fresh).toEqual(defaultSettings());
+    const s = parseSettings(JSON.stringify({ sfx: -20, ui: 'loud', muted: true, master: 99 }), null);
+    expect(s.sfx).toBe(-20);
+    expect(s.ui).toBe(defaultSettings().ui);
+    expect(s.master).toBe(BUS_DB_MAX);
+    expect(s.muted).toBe(true);
+    const old = parseSettings(null, JSON.stringify({ ambient: 0.5 }));
+    expect(old.ambient).toBeCloseTo(gainToDb(0.25));
+    expect(parseSettings('{bad json', null)).toEqual(defaultSettings());
+  });
+});
+
+describe('station sound rules (T107)', () => {
+  it('the hum drops out without power, sags in a brownout, is normal when powered', () => {
+    expect(humForPower(false, false).db).toBe(-Infinity);
+    expect(humForPower(false, true).db).toBe(-Infinity);
+    const b = humForPower(true, true);
+    expect(b.db).toBeLessThan(0);
+    expect(b.rate).toBeLessThan(1);
+    expect(humForPower(true, false)).toEqual({ db: 0, rate: 1 });
+  });
+
+  it('the breach muffle closes from wide open as the breach builds', () => {
+    expect(muffleCutoff(0)).toBe(20000);
+    expect(muffleCutoff(1)).toBeCloseTo(650);
+    expect(muffleCutoff(0.5)).toBeLessThan(muffleCutoff(0.2));
+    expect(muffleCutoff(-1)).toBe(20000);
+  });
+
+  it('fire crackle data stays in range and is deterministic', () => {
+    const a = crackleData(4410, 44100);
+    const b = crackleData(4410, 44100);
+    expect(a).toEqual(b);
+    expect(Math.max(...a.map(Math.abs))).toBeLessThanOrEqual(1);
+    expect(Math.max(...a.map(Math.abs))).toBeGreaterThan(0.2); // has pops
+  });
+
+  it('station events have sounds', () => {
+    expect(cueFor('atmo.breach', { room: 1, tile: 0, x: 1, z: 2, pressure: 1 })?.sound).toBe('airBreach');
+    expect(cueFor('generator.fire', { eid: 1, x: 0, z: 0, cause: 'overload', seconds: 10 })?.sound).toBe('generatorFire');
+    expect(cueFor('smelter.smelted', { eid: 1, item: 'scrap_plate', outputs: [], x: 0, z: 0 })?.sound).toBe('smelted');
   });
 });

@@ -2,13 +2,15 @@
  * Turns input actions into commands (the only way player intent reaches the sim) and
  * drives local-only UI state (hover, build tools, menus, camera).
  *
- * Left click: grab debris under the cursor; otherwise select the building / blueprint / pile /
+ * Left click: hold to pull the debris under the cursor, tap to yank it once toward the Core; otherwise select the building / blueprint / pile /
  * drone there (opens its menu). Hovering one (no tool active) outlines it in the world and shows
- * a tiny name + status tag. C opens the build palette (1-9 pick), X the deconstruct tool,
+ * a tiny name + status tag. C opens the build palette (1-9 pick), X the deconstruct tool, Delete
+ * destroys the selected drone (press twice),
  * V / O toggle the power / atmosphere overlay (placing a power building shows the power overlay
  * until placement ends). The toolbars tap the same actions.
+ * G / L toggle the production and station log panels.
  * Right-click / Esc: cancel the drag, then the tool, then the menu, then the palette, then the
- * overlay. Ctrl+Z (no button) undoes the last deconstruct-mark / blueprint-placing action (local stack; the
+ * statistics panel, then the overlay. Ctrl+Z (no button) undoes the last deconstruct-mark / blueprint-placing action (local stack; the
  * undo itself is a 'build.undo' command naming exactly what that action added).
  *
  * Hover, click and the deconstruct hover pick with a camera ray against per-object pick boxes
@@ -32,6 +34,8 @@ import { pickRay, rayHit } from './picking';
 import type { HoverPanel, SelectionMenu } from './menus/menus';
 import type { Toolbar } from './menus/toolbar';
 import type { ResourceBar } from './menus/resourceBar';
+import type { StatsUi } from './stats/statsUi';
+import { TapTug } from './tapTug';
 import type { ResearchScreen } from './research/researchScreen';
 
 /** Extra pick radius around debris (tiles): generous so grabbing feels easy. */
@@ -44,6 +48,9 @@ const UNDO_LIMIT = 20;
 /** Free camera rotation per pixel of Shift + middle-drag (radians). */
 const ROTATE_PER_PX = 0.006;
 
+/** A tap during the tug cooldown still counts if the beam is ready again within this long (s). */
+const TUG_BUFFER = 0.35;
+
 /** One undoable action: what it newly marked / placed (payload of 'build.undo'). */
 type UndoEntry = CommandPayloads['build.undo'];
 
@@ -55,6 +62,8 @@ export interface PlayerUi {
   toolbar: Toolbar;
   research: ResearchScreen;
   resources: ResourceBar;
+  /** Production and log panels, and the log feed. */
+  stats: StatsUi;
 }
 
 export class PlayerController {
@@ -63,8 +72,17 @@ export class PlayerController {
   private readonly view: GameRenderer;
   private readonly ui: PlayerUi;
   private readonly ground = new THREE.Vector3();
+  /** Where this player points in the world, or null (shown to the others in co-op). */
+  cursor: { x: number; z: number } | null = null;
+  private readonly offCaught: () => void;
   private gentleSent = false;
-  private grabbedOnce = false;
+  private readonly tap = new TapTug();
+  /** A tug waiting for the cooldown. */
+  private tugNext: { id: number; left: number } | null = null;
+  /** Tick the last tug was sent on: the cooldown counts from here, however late the sim applies it. */
+  private tugSentTick = -Infinity;
+  /** The first-catch hint (T100) is done: the Core beam has caught something. */
+  private caughtOnce = false;
   /** Active data overlay (local view state). */
   overlay: OverlayKind = 'none';
   /**
@@ -76,21 +94,36 @@ export class PlayerController {
   private readonly undoStack: UndoEntry[] = [];
   onToggleDebug: (() => void) | null = null;
   onWipeSave: (() => void) | null = null;
+  /** Esc with nothing left to cancel, or gamepad Start: open the pause menu. */
+  onMenu: (() => void) | null = null;
+  /** Camera pan speed multiplier (settings). */
+  panScale = 1;
+  /** Where this player's commands go (default: straight into the sim; co-op replaces it). */
+  dispatch: (cmd: Command) => void;
 
   constructor(game: Game, view: GameRenderer, ui: PlayerUi, playerId = 'local') {
     this.game = game;
     this.view = view;
     this.ui = ui;
     this.playerId = playerId;
+    this.dispatch = (cmd) => game.sim.enqueue(cmd);
     // Players who already caught something (e.g. a loaded save) don't need the hint.
-    this.grabbedOnce = game.sim.research.discoveredItems.size > 0;
+    this.caughtOnce = game.sim.research.discoveredItems.size > 0;
+    this.offCaught = game.sim.events.on('salvage.captured', (e) => {
+      if (!e.byCollector) this.caughtOnce = true;
+    });
     ui.palette.onPick = (e) => this.selectEntry(e);
+    ui.stats.onGoTo = (x, z) => view.rig.moveTo(x, z);
+  }
+
+  dispose(): void {
+    this.offCaught();
   }
 
   /** Bound send, for menus. Deconstruct marks and blueprint placement are recorded for undo. */
   readonly send = <K extends CommandType>(type: K, data: CommandPayloads[K]): void => {
     this.recordUndo(type, data);
-    this.game.sim.enqueue(makeCommand(type, data, this.playerId, this.game.sim.tick) as Command);
+    this.dispatch(makeCommand(type, data, this.playerId, this.game.sim.tick) as Command);
   };
 
   /** Undo steps available. */
@@ -128,7 +161,7 @@ export class PlayerController {
 
   private undo(): void {
     const e = this.undoStack.pop();
-    if (e) this.game.sim.enqueue(makeCommand('build.undo', e, this.playerId, this.game.sim.tick) as Command);
+    if (e) this.dispatch(makeCommand('build.undo', e, this.playerId, this.game.sim.tick) as Command);
   }
 
   private selectEntry(entry: BuildEntry): void {
@@ -167,7 +200,9 @@ export class PlayerController {
     if (input.pressed('wipeSave')) this.onWipeSave?.();
     if (input.pressed('pause')) this.send(g.sim.paused ? 'game.resume' : 'game.pause', {});
     this.ui.resources.update(dt);
+    this.ui.stats.update(dt);
 
+    this.cursor = null;
     // Research screen (full-screen; the world keeps running underneath but takes no input).
     const research = this.ui.research;
     if (input.pressed('research')) {
@@ -178,10 +213,17 @@ export class PlayerController {
         if (placement.tool) placement.setTool(null);
         palette.setSelected('');
         menu.close();
+        this.ui.stats.close();
       }
     }
     if (research.isOpen) {
-      if (input.pressed('cancel')) research.setOpen(false);
+      this.tap.cancel();
+      // A beam held from before still lets go.
+      if (input.released('beamGrab')) this.send('beam.release', {});
+      if (input.pressed('buildMenu')) research.toggleCodex();
+      if (input.pressed('cancel')) {
+        if (!research.back()) research.setOpen(false);
+      } else if (input.pressed('menu')) this.onMenu?.();
       research.update(dt);
       this.view.hoverId = null;
       hover.update(null, 0, 0, dt);
@@ -193,7 +235,7 @@ export class PlayerController {
     }
 
     // Camera.
-    const pan = PAN_SPEED * rig.zoomDistance * dt;
+    const pan = PAN_SPEED * this.panScale * rig.zoomDistance * dt;
     const px = THREE.MathUtils.clamp(input.axis('panX'), -1, 1);
     const py = THREE.MathUtils.clamp(input.axis('panY'), -1, 1);
     if (px || py) rig.panView(px * pan, py * pan);
@@ -211,6 +253,7 @@ export class PlayerController {
     if (input.pressed('rotateReset')) rig.resetRotation();
 
     const hasGround = input.cursor.active && rig.screenToGround(input.cursor.x, input.cursor.y, w, h, this.ground);
+    if (hasGround) this.cursor = { x: this.ground.x, z: this.ground.z };
     const ray = hasGround ? rig.screenRay(input.cursor.x, input.cursor.y, w, h) : null;
     if (input.pressed('undo')) this.undo();
     this.updateDroneHighlight();
@@ -229,7 +272,11 @@ export class PlayerController {
         palette.setSelected('');
       }
     }
+    if (input.pressed('production')) this.ui.stats.toggle('production');
+    if (input.pressed('log')) this.ui.stats.toggle('log');
     if (input.pressed('deconstruct')) this.toggleDeconstruct();
+    // Delete: destroy the selected drone (first press arms, second confirms). Buildings: nothing.
+    if (input.pressed('destroy') && !placement.active) menu.pressDelete();
     if (input.pressed('overlayPower')) this.setOverlay(this.overlay === 'power' ? 'none' : 'power', true);
     if (input.pressed('overlayAtmos')) this.setOverlay(this.overlay === 'atmosphere' ? 'none' : 'atmosphere', true);
     if (input.pressed('overlayRooms')) this.setOverlay(this.overlay === 'rooms' ? 'none' : 'rooms', true);
@@ -247,14 +294,19 @@ export class PlayerController {
       } else if (menu.isOpen) menu.close();
       else if (palette.open) {
         if (!palette.back()) palette.setOpen(false);
-      } else if (this.overlay !== 'none') this.setOverlay('none', true);
-    }
+      } else if (this.ui.stats.open) this.ui.stats.close();
+      else if (this.overlay !== 'none') this.setOverlay('none', true);
+      else if (input.pressed('menu')) this.onMenu?.();
+    } else if (input.pressed('menu')) this.onMenu?.();
     palette.update(dt);
     menu.update(dt);
     this.syncPlacementOverlay();
-    this.ui.toolbar.update({ paletteOpen: palette.open, deconstruct: placement.tool?.kind === 'deconstruct', overlay: this.overlay, researchOpen: false });
+    this.ui.toolbar.update({ paletteOpen: palette.open, deconstruct: placement.tool?.kind === 'deconstruct', overlay: this.overlay, researchOpen: false, statsPanel: this.ui.stats.open });
 
     if (placement.active) {
+      this.tap.cancel();
+      // A beam held from before still lets go.
+      if (input.released('beamGrab')) this.send('beam.release', {});
       this.view.hoverId = null;
       hover.update(null, 0, 0, dt);
       this.updateFocus(null);
@@ -282,15 +334,17 @@ export class PlayerController {
     const hoverDebris = hasGround ? this.pick(this.ground.x, this.ground.z) : null;
     this.view.hoverId = hoverDebris;
     const hoverPick: Pick | null = ray && hoverDebris === null ? pickRay(g, ray, this.ground, this.view.drones.poses) : null;
-    hover.update(hoverPick, input.cursor.x, input.cursor.y, dt);
+    // Bare platforms get an outline but no hover tag (they are under the cursor most of the time).
+    hover.update(hoverPick?.kind === 'platform' ? null : hoverPick, input.cursor.x, input.cursor.y, dt);
     this.updateFocus(hoverPick);
     const gentle = input.isDown('pullGentle');
     if (input.pressed('beamGrab') && hoverDebris !== null) {
-      this.send('beam.aim', { target: { x: this.ground.x, y: this.ground.z }, entity: hoverDebris, gentle });
-      this.gentleSent = gentle;
-      this.grabbedOnce = true;
+      // Between beam and tug range a tap still works, so the grab (which will be refused) waits.
+      const d = this.coreDistance(hoverDebris);
+      const tapOnly = d > (g.coreEmitter()?.range ?? 0) && d <= g.tugRange();
+      if (this.tap.down(hoverDebris, !tapOnly)) this.grab(hoverDebris, gentle);
     } else if (input.pressed('place') && hasGround) {
-      // Click a building / blueprint / pile / drone to open its menu; empty space closes it.
+      // Click a building / blueprint / pile / drone / platform to open its menu; empty space closes it.
       if (hoverPick) menu.open(hoverPick);
       else menu.close();
     } else if (gentle !== this.gentleSent) {
@@ -299,8 +353,56 @@ export class PlayerController {
     }
     // Hold to pull: letting go of grab (or pressing release) drops the target, which keeps
     // whatever velocity the beam gave it.
-    if (input.pressed('beamRelease') || input.released('beamGrab')) this.send('beam.release', {});
+    const letGo = input.released('beamGrab');
+    if (input.pressed('beamRelease') || letGo) {
+      const tapped = this.tap.up(dt);
+      this.send('beam.release', {});
+      if (letGo && tapped !== null) this.tugNext = { id: tapped, left: TUG_BUFFER };
+    } else if (!input.pressed('beamGrab')) {
+      const id = this.tap.hold(dt);
+      if (id !== null && g.salvage.field.get(id)) this.grab(id, gentle);
+    }
+    this.updateTug(dt);
     this.updateHint();
+  }
+
+  /** Let go of the beam and the gentle pull (a menu took over the input). */
+  releaseHeld(): void {
+    this.tap.cancel();
+    this.tugNext = null;
+    this.send('beam.release', {});
+    if (this.gentleSent) this.send('beam.pull', { gentle: false });
+    this.gentleSent = false;
+  }
+
+  private grab(id: number, gentle: boolean): void {
+    this.send('beam.aim', { target: { x: this.ground.x, y: this.ground.z }, entity: id, gentle });
+    this.gentleSent = gentle;
+  }
+
+  private coreDistance(id: number): number {
+    const g = this.game;
+    return Math.hypot(g.physics.x(id) - g.coreX, g.physics.z(id) - g.coreZ);
+  }
+
+  /** Send the waiting tug once the beam has recharged (mashing then runs at the full rate). */
+  private updateTug(dt: number): void {
+    const g = this.game;
+    this.view.catches.cooldown = g.tugCooldown(this.playerId);
+    const n = this.tugNext;
+    if (!n) return;
+    if (g.sim.paused || !g.salvage.field.get(n.id) || this.coreDistance(n.id) > g.tugRange()) {
+      this.tugNext = null;
+      return;
+    }
+    if (g.tugCooldown(this.playerId) === 0 && g.sim.tick - this.tugSentTick >= g.config.tugCooldownTicks) {
+      this.send('beam.tug', { entity: n.id });
+      this.tugSentTick = g.sim.tick;
+      this.tugNext = null;
+      return;
+    }
+    n.left -= dt;
+    if (n.left <= 0) this.tugNext = null;
   }
 
   /** Hovering the drone counter rings every drone on the map. */
@@ -374,16 +476,24 @@ export class PlayerController {
     return best;
   }
 
-  /** Until the first grab, gently pulse the in-range debris nearest the Core. */
+  /**
+   * Until the first catch (T100), a soft pulsing ring on the first catchable piece that comes
+   * within the Core beam's reach. It stays on that piece while it is in reach (no hopping to
+   * whichever is nearest), then moves to the next one.
+   */
   private updateHint(): void {
-    if (this.grabbedOnce) {
+    if (this.caughtOnce) {
       this.view.hintId = null;
       return;
     }
     const em = this.game.coreEmitter();
     if (!em) return;
+    const reach = em.range * 0.85;
+    const cur = this.view.hintId;
+    const cp = cur === null ? undefined : this.view.debris.poses.get(cur);
+    if (cp && this.game.salvage.field.get(cur!) && Math.hypot(cp.x - em.x, cp.z - em.z) < reach) return;
     let best: number | null = null;
-    let bestD = em.range * 0.85;
+    let bestD = reach;
     for (const d of this.game.salvage.field.list) {
       if (d.def.volatile || d.def.wreck) continue;
       const p = this.view.debris.poses.get(d.id);

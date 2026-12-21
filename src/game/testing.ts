@@ -8,13 +8,14 @@ import { addCapped, bump, getBox } from '../sim/inventory/inventory';
 import type { GameOptions } from './config';
 import { Game } from './game';
 
-/** Quiet, deterministic game: no ambient stream, no storyteller, unlimited think budget. */
+/** Quiet, deterministic game: no ambient stream, no storyteller, no parent tests, unlimited think budget. */
 export function makeTestGame(opts: Partial<GameOptions> = {}): Game {
   const g = new Game({
     seed: 'test',
     ...opts,
     stream: { spawnRate: 0, ...opts.stream },
     storyteller: { firstWreck: [1e9, 1e9], ...opts.storyteller },
+    parent: { enabled: false, ...opts.parent },
     think: { budgetMs: Infinity, ...opts.think },
     drones: { startingDrones: 0, ...opts.drones },
   });

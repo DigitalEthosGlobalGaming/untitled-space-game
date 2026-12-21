@@ -77,12 +77,12 @@ describe('Modifiers', () => {
   it('resolves base x (1 + pct) with scopes and caches/invalidate', () => {
     const { registry } = loadBaseContent();
     const m = new Modifiers(registry);
-    expect(m.getStat('collector', 'powerUse')).toBe(1);
+    expect(m.getStat('collector', 'powerUse')).toBe(5);
     expect(m.getStat('collector', 'beamPower')).toBe(4);
     expect(m.getStat('core', 'beamSpeed')).toBe(7);
     m.add('research:efficient_collectors', registry.research.get('efficient_collectors').modifiers);
     expect(m.getStat('collector', 'beamPower')).toBeCloseTo(3);
-    expect(m.getStat('collector', 'powerUse')).toBe(1);
+    expect(m.getStat('collector', 'powerUse')).toBe(5);
     expect(m.getStat('core', 'powerUse')).toBe(0);
     m.add('research:compressed_stacking', registry.research.get('compressed_stacking').modifiers);
     expect(m.getStat('storage_crate', 'storageCapacity')).toBeCloseTo(15);

@@ -88,6 +88,65 @@ describe('PhysicsWorld', () => {
     expect(pw.state[pw.slotOf(2) * STATE_STRIDE + 3]).toBeGreaterThan(0.5);
   });
 
+  test('wall chunks: replacing one chunk leaves the others untouched', () => {
+    pw = new PhysicsWorld();
+    pw.setWallChunk(0, [{ id: 1, tx: 0, tz: 0 }, { id: 2, tx: 1, tz: 0 }]);
+    pw.setWallChunk(1, [{ id: 3, tx: 16, tz: 0 }]);
+    const b0 = pw.wallChunkBody(0);
+    const b1 = pw.wallChunkBody(1);
+    const bodies = pw.world.bodies.len();
+    pw.setWallChunk(1, [{ id: 3, tx: 16, tz: 0 }, { id: 4, tx: 17, tz: 0 }]);
+    expect(pw.wallChunkBody(0)).toBe(b0);
+    expect(pw.wallChunkBody(1)).not.toBe(b1);
+    expect(pw.world.bodies.len()).toBe(bodies);
+    expect(pw.wallRects.map((r) => r.id)).toEqual([1, 2, 3, 4]);
+    pw.setWallChunk(0, []);
+    expect(pw.wallChunkCount).toBe(1);
+    expect(pw.wallRects.map((r) => r.id)).toEqual([3, 4]);
+    expect(pw.world.bodies.len()).toBe(bodies - 1);
+  });
+
+  test('wall hits work across a chunk border (both sides, correct tile)', () => {
+    pw = new PhysicsWorld();
+    // Vertical wall at x = 5, z = -2..1 in chunk 0, z = 2..5 in chunk 1. Ball hits at the border.
+    pw.setWallChunk(0, [-2, -1, 0, 1].map((tz) => ({ id: 100 + tz, tx: 5, tz })));
+    pw.setWallChunk(1, [2, 3, 4, 5].map((tz) => ({ id: 100 + tz, tx: 5, tz })));
+    pw.addBody(9, { x: 3, z: 2.0, vx: 6, shape: { kind: 'ball', radius: 0.5 }, mass: 2 });
+    const hits: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      pw.step();
+      pw.forEachWallHit((_e, wall) => hits.push(wall));
+    }
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((w) => w === 101 || w === 102)).toBe(true);
+    expect(pw.x(9)).toBeLessThan(4.6); // bounced, didn't slip through the seam
+    expect(pw.state[pw.slotOf(9) * STATE_STRIDE + 3]).toBeLessThan(0);
+  });
+
+  test('wall chunks survive export/import', () => {
+    pw = new PhysicsWorld();
+    pw.setWallChunk(3, [{ id: 7, tx: 5, tz: 0, w: 1, h: 3 }]);
+    pw.addBody(9, { x: 3, z: 1, vx: 6, shape: { kind: 'ball', radius: 0.5 }, mass: 2 });
+    const st = pw.exportState();
+    const other = new PhysicsWorld();
+    try {
+      expect(other.importState(structuredClone(st))).toBe(true);
+      expect(other.wallChunkRects(3)).toEqual([{ id: 7, tx: 5, tz: 0, w: 1, h: 3 }]);
+      const hits: number[] = [];
+      for (let i = 0; i < 30; i++) {
+        other.step();
+        other.forEachWallHit((_e, wall) => hits.push(wall));
+      }
+      expect(hits).toContain(7);
+      // Replacing a restored chunk removes its old body.
+      const n = other.world.bodies.len();
+      other.setWallChunk(3, []);
+      expect(other.world.bodies.len()).toBe(n - 1);
+    } finally {
+      other.dispose();
+    }
+  });
+
   test('wall tiles in radius', () => {
     pw = new PhysicsWorld({ tileSize: 1 });
     pw.setWalls([{ id: 1, tx: 0, tz: 0, w: 10, h: 1 }]);

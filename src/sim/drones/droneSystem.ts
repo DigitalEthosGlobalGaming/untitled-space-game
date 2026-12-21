@@ -14,8 +14,10 @@
  * Everything a drone knows lives in its Drone component's `mind` (saved with the ECS); pending
  * path requests and fabrication orders are saved in the 'drones' section.
  */
+import { atan2, hypot } from '../../core/dmath';
 import type { BehaviourModule } from '../../content/behaviours';
 import type { RobotDef } from '../../content/types';
+import { doorActsAsAirlock } from '../atmosphere/autoAirlock';
 import { Battery, Building, Position } from '../ecs/components';
 import type { SimContext } from '../ecs/system';
 import { addComponent, exists, hasComponent, queryEntities, store } from '../ecs/world';
@@ -50,6 +52,10 @@ declare module '../../core/events' {
     'drone.fabricated': { eid: number; x: number; z: number };
     'drone.pickup': { eid: number; item: string; qty: number; x: number; z: number };
     'drone.dropoff': { eid: number; item: string; qty: number; x: number; z: number; to: number };
+    /** The player scrapped a drone ('drone.destroy'): x, z = where it stood (puff + sound). */
+    'drone.destroyed': { eid: number; x: number; z: number };
+    /** A drone stepped into an airlock and waits `seconds` while it cycles (tile = the airlock tile). */
+    'airlock.cycle': { drone: number; tile: number; x: number; z: number; seconds: number };
   }
 }
 
@@ -59,6 +65,8 @@ declare module '../../net/commands' {
     'core.buildDrone': Record<string, never>;
     /** Cancel the newest queued drone (delivered materials return to the Core). */
     'core.cancelDrone': Record<string, never>;
+    /** Scrap a drone at once, no refund: its job is released and any cargo is dropped where it stood. */
+    'drone.destroy': { drone: number };
   }
 }
 
@@ -254,9 +262,14 @@ export class DroneSystem {
     const grid = this.grid;
     if (this.pf?.grid === grid) return;
     const pending = this.queue?.getState() ?? [];
-    this.pf = new Pathfinder(grid);
+    this.pf = new Pathfinder(grid, { airlockCost: this.airlockStat('pathCost') });
     this.queue = new PathRequestQueue(this.pf, { maxPerTick: this.tuning.pathRequestsPerTick, cached: false });
     this.queue.setState(pending);
+  }
+
+  /** A stat of the airlock def (0 if content has none): cycleTime (s), pathCost (tiles). */
+  airlockStat(stat: string): number {
+    return this.sim.registry.buildings.has('airlock') ? Math.max(0, this.sim.modifiers.getStat('airlock', stat)) : 0;
   }
 
   /** The drones' pathfinder (rebuilt when the station grid is replaced). */
@@ -358,7 +371,7 @@ export class DroneSystem {
     const future = new Set<number>();
     for (const s of sites) {
       const kind = this.construction.siteDef(s).tile;
-      if (kind !== 'floor' && kind !== 'door') continue;
+      if (kind !== 'floor' && kind !== 'door' && kind !== 'airlock') continue;
       const fp = this.construction.siteFootprint(s);
       future.add(g.index(fp.x, fp.y));
     }
@@ -472,6 +485,14 @@ export class DroneSystem {
     const pos = store(this.sim.world, Position);
     const st = this.station();
     const g = this.grid;
+    // Cycling through an airlock (T103): wait on its tile until it opens the far side.
+    if (m.airlock) {
+      if (this.tileOf(eid) !== m.airlock.tile) m.airlock = undefined;
+      else if (this.sim.tick < m.airlock.until) {
+        m.activity = 'wait';
+        return 'moving';
+      }
+    }
     const flat = (store(this.sim.world, Battery).charge[eid] ?? 0) <= 0;
     let budget = this.stat('speed') * this.dt * (flat ? this.tuning.flatSpeedFactor : 1);
     let moved = 0;
@@ -486,14 +507,24 @@ export class DroneSystem {
       const cz = st.tileCenterZ(g.yOf(t));
       const dx = cx - pos.x[eid]!;
       const dz = cz - pos.y[eid]!;
-      const d = Math.hypot(dx, dz);
-      if (d > 1e-6) m.heading = Math.atan2(dx, dz);
+      const d = hypot(dx, dz);
+      if (d > 1e-6) m.heading = atan2(dx, dz);
       if (d <= budget) {
         pos.x[eid] = cx;
         pos.y[eid] = cz;
         budget -= d;
         moved += d;
         nav.idx++;
+        // Entered an airlock on the way through: stop and wait while it cycles.
+        // A door facing space cycles like one (T113).
+        if ((g.kinds[t] === TileKind.Airlock || doorActsAsAirlock(g, st.rooms, t)) && nav.idx < path.length && m.airlock?.tile !== t) {
+          const seconds = this.airlockStat('cycleTime');
+          if (seconds > 0) {
+            m.airlock = { tile: t, until: this.sim.tick + Math.max(1, Math.round(seconds / this.dt)) };
+            this.sim.events.emit('airlock.cycle', { drone: eid, tile: t, x: cx, z: cz, seconds });
+            break;
+          }
+        }
       } else {
         pos.x[eid] = pos.x[eid]! + (dx / d) * budget;
         pos.y[eid] = pos.y[eid]! + (dz / d) * budget;
@@ -566,11 +597,11 @@ export class DroneSystem {
     }
 
     // Charging power: each occupied slot draws chargePower from its charger, on top of the
-    // charger's own standby draw (powerUse, e.g. a Drone Hub).
+    // charger's own standby draw (powerUse, added by the PowerGrid).
     for (const c of this.chargers()) {
       const def = this.sim.registry.buildings.at(store(w, Building).def[c]!);
       const mods = this.sim.modifiers;
-      this.power.setDemand(c, mods.getStat(def.id, 'powerUse') + (this.charging.get(c) ?? 0) * mods.getStat(def.id, 'chargePower'));
+      this.power.addDemand(c, (this.charging.get(c) ?? 0) * mods.getStat(def.id, 'chargePower'));
     }
 
     this.updateFabrication();
@@ -765,7 +796,7 @@ export class DroneSystem {
     m.wx = st.originX + fp.x + fp.w / 2;
     m.wy = st.originZ + fp.y + fp.h / 2;
     const pos = store(this.sim.world, Position);
-    m.heading = Math.atan2(m.wx - pos.x[eid]!, m.wy - pos.y[eid]!);
+    m.heading = atan2(m.wx - pos.x[eid]!, m.wy - pos.y[eid]!);
     if ((store(this.sim.world, Battery).charge[eid] ?? 0) <= 0) {
       m.activity = 'wait';
       return false;
@@ -848,7 +879,7 @@ export class DroneSystem {
     // Repair damaged hull.
     this.nearest(
       this.construction.damagedTiles(),
-      (i) => Math.hypot(tileX(i) - x, tileZ(i) - y),
+      (i) => hypot(tileX(i) - x, tileZ(i) - y),
       (i) => {
         const key = `r:${i}`;
         if (claims.has(key) || this.avoided(m, key)) return null;
@@ -862,7 +893,7 @@ export class DroneSystem {
     const spos = store(this.sim.world, Position);
     this.nearest(
       Array.from(this.construction.sites()),
-      (s) => Math.hypot(spos.x[s]! - x, spos.y[s]! - y),
+      (s) => hypot(spos.x[s]! - x, spos.y[s]! - y),
       (s) => {
         const key = `s:${s}`;
         if (claims.has(key) || this.avoided(m, key) || !this.construction.siteReady(s)) return null;
@@ -877,7 +908,7 @@ export class DroneSystem {
       this.construction.deconTargets(),
       (tg) => {
         const fp = this.construction.targetFootprint(tg);
-        return fp ? Math.hypot(st.originX + fp.x + fp.w / 2 - x, st.originZ + fp.y + fp.h / 2 - y) : Infinity;
+        return fp ? hypot(st.originX + fp.x + fp.w / 2 - x, st.originZ + fp.y + fp.h / 2 - y) : Infinity;
       },
       (tg) => {
         const key = deconKey(tg);
@@ -899,7 +930,7 @@ export class DroneSystem {
         skip: (e) => this.avoided(m, `e:${e}`) || this.standFor(e, here) < 0,
       });
       if (job) {
-        const d = Math.hypot(spos.x[job.from]! - x, spos.y[job.from]! - y);
+        const d = hypot(spos.x[job.from]! - x, spos.y[job.from]! - y);
         const score = utilityScore(t, 'haul', d);
         if (score > bestScore()) offer(score, () => this.begin(eid, m, { kind: 'haul', job: job.id }, null));
         else this.logistics.cancel(job.id);
@@ -990,7 +1021,7 @@ export class DroneSystem {
       if (stand < 0) continue;
       const use = this.chargerUse(c);
       const wait = Math.max(0, use.charging + use.queued - use.slots + 1);
-      const cost = Math.hypot(pos.x[c]! - pos.x[eid]!, pos.y[c]! - pos.y[eid]!) + wait * this.tuning.chargerQueuePenalty;
+      const cost = hypot(pos.x[c]! - pos.x[eid]!, pos.y[c]! - pos.y[eid]!) + wait * this.tuning.chargerQueuePenalty;
       if (cost < bestCost) {
         best = c;
         bestStand = stand;
@@ -1151,10 +1182,29 @@ export class DroneSystem {
     return this.sim.spawn('robot', this.tuning.robot, st.tileCenterX(this.grid.xOf(tile)), st.tileCenterZ(this.grid.yOf(tile)));
   }
 
+  /**
+   * Scrap a drone now (no refund). Its task is aborted first (haul reservations and its charger
+   * slot are released); despawning then drops any cargo as a pile on its tile and cancels its path
+   * request and thinking (onDespawn). The count (`droneCount`) drops at once.
+   */
+  destroyDrone(eid: number): string | undefined {
+    const w = this.sim.world;
+    if (!exists(w, eid) || !hasComponent(w, eid, Drone)) return 'not a drone';
+    const m = this.mind(eid);
+    if (m) this.abortTask(eid, m);
+    const pos = store(w, Position);
+    const x = pos.x[eid]!;
+    const z = pos.y[eid]!;
+    this.sim.despawn(eid);
+    this.sim.events.emit('drone.destroyed', { eid, x, z });
+    return undefined;
+  }
+
   registerCommands(): void {
     const c = this.sim.commands;
     c.register('core.buildDrone', () => this.orderDrone());
     c.register('core.cancelDrone', () => this.cancelOrder());
+    c.register('drone.destroy', (d) => this.destroyDrone(d.drone));
   }
 
   // ------------------------------------------------------------------ save

@@ -141,7 +141,8 @@ export class HopperSystem {
       }
       if (!inside && !claimed) {
         for (const h of this.hoppers) {
-          if (h.disabled) continue;
+          // A glinting piece is only ever caught at the Core.
+          if (h.disabled || (h.instant && d.prize)) continue;
           const dx = x - h.x, dz = z - h.z;
           const r = h.addTargetRadius ? h.radius + shapeRadius(d.def.shape) : h.radius;
           if (dx * dx + dz * dz <= r * r) {
@@ -160,7 +161,8 @@ export class HopperSystem {
       if (v2 > cap2 && !beamed) continue;
 
       const impactSpeed = d.hopperEntrySpeed;
-      const quality = catchQuality(impactSpeed, t);
+      // A yanked-in piece is always a rough catch: the clean bonus is for a careful beam.
+      const quality = d.tug ? 'rough' : catchQuality(impactSpeed, t);
       const mult = (quality === 'clean' ? t.cleanCatchBonus : t.roughCatchMultiplier) * inside.yieldMultiplier;
       const table = this.lootTables.get(d.def.lootTable);
       const loot = table ? rollLoot(table, this.rng, mult) : [];
@@ -177,6 +179,7 @@ export class HopperSystem {
         quality,
         impactSpeed,
         loot,
+        ...(d.prize ? { prize: d.prize } : {}),
       });
     }
   }

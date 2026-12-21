@@ -29,7 +29,7 @@ export function setModelHeight(defId: string, height: number): void {
 }
 
 function defHeight(def: BuildingDef, fp: TileRect): number {
-  if (def.tile === 'wall' || def.tile === 'door') return WALL_H;
+  if (def.tile === 'wall' || def.tile === 'door' || def.tile === 'airlock') return WALL_H;
   if (def.tile) return FLOOR_H;
   return modelHeights.get(def.id) ?? 0.9 * Math.max(fp.w, fp.h) + 0.15;
 }

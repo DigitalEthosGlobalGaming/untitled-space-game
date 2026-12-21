@@ -1,9 +1,10 @@
 // Orbital debris stream: spawns weighted debris along a spawn line drifting across the play area,
 // despawns what leaves the bounds, enforces a global cap, and exposes a rare-wreck hook for the
 // storyteller's "derelict signal" event.
+import { atan2, cos, hypot, sin } from '../../core/dmath.ts';
 import type { PhysicsWorld } from '../physics/physicsWorld.ts';
 import { pickWeightedIndex, randRange } from './random.ts';
-import type { DebrisDef, DebrisInstance, Rng } from './types.ts';
+import type { DebrisDef, DebrisInstance, LootDrop, Rng } from './types.ts';
 
 export interface StreamConfig {
   /** Play bounds (world units). Debris outside bounds + despawnMargin is removed. */
@@ -52,6 +53,8 @@ export class DebrisField {
   private readonly allocId: ((defId: string) => number) | undefined;
   /** Called after a debris body is removed (e.g. to despawn its ECS entity). */
   onRemove: ((entityId: number) => void) | undefined;
+  /** Called for each piece the ambient stream spawns (not storms, wrecks or ejecta). */
+  onStreamSpawn: ((d: DebrisInstance) => void) | undefined;
 
   constructor(
     physics: PhysicsWorld,
@@ -86,7 +89,7 @@ export class DebrisField {
   }
 
   /** Internal state for saves (bodies live in the physics snapshot). */
-  getState(): { spawnAcc: number; nextId: number; list: { id: number; def: string; spawnTick: number; hopperEntrySpeed: number | null; overpull?: number; driftVx?: number; driftVz?: number; ghost?: boolean }[] } {
+  getState(): { spawnAcc: number; nextId: number; list: { id: number; def: string; spawnTick: number; hopperEntrySpeed: number | null; overpull?: number; driftVx?: number; driftVz?: number; ghost?: boolean; direct?: boolean; tug?: number; prize?: LootDrop }[] } {
     return {
       spawnAcc: this.spawnAcc,
       nextId: this.nextId,
@@ -99,6 +102,9 @@ export class DebrisField {
         driftVx: d.driftVx,
         driftVz: d.driftVz,
         ...(d.ghost ? { ghost: true } : {}),
+        ...(d.direct ? { direct: true } : {}),
+        ...(d.tug ? { tug: d.tug } : {}),
+        ...(d.prize ? { prize: { ...d.prize } } : {}),
       })),
     };
   }
@@ -122,6 +128,9 @@ export class DebrisField {
         driftVx: r.driftVx ?? this.config.driftX,
         driftVz: r.driftVz ?? this.config.driftZ,
         ghost: r.ghost ?? false,
+        ...(r.direct ? { direct: true } : {}),
+        ...(r.tug ? { tug: r.tug } : {}),
+        ...(r.prize ? { prize: { ...r.prize } } : {}),
       };
       this.list.push(inst);
       this.byId.set(r.id, inst);
@@ -143,7 +152,8 @@ export class DebrisField {
       this.spawnAcc -= 1;
       const i = pickWeightedIndex(this.rng, this.streamPicks);
       if (i < 0) break;
-      this.spawnOnStream(this.streamPicks[i].def, tick, 1);
+      const d = this.byId.get(this.spawnOnStream(this.streamPicks[i].def, tick, 1));
+      if (d) this.onStreamSpawn?.(d);
     }
   }
 
@@ -159,14 +169,14 @@ export class DebrisField {
     const t = laneT ?? this.rng();
     const x = c.spawnLine.ax + (c.spawnLine.bx - c.spawnLine.ax) * t;
     const z = c.spawnLine.az + (c.spawnLine.bz - c.spawnLine.az) * t;
-    const baseSpeed = Math.hypot(c.driftX, c.driftZ);
-    const heading = Math.atan2(c.driftZ, c.driftX) + randRange(this.rng, -c.angleJitter, c.angleJitter);
+    const baseSpeed = hypot(c.driftX, c.driftZ);
+    const heading = atan2(c.driftZ, c.driftX) + randRange(this.rng, -c.angleJitter, c.angleJitter);
     const speed = baseSpeed * speedMul * (1 + randRange(this.rng, -c.speedJitter, c.speedJitter));
     const spin = randRange(this.rng, -c.spinMax, c.spinMax);
     const rot = randRange(this.rng, -Math.PI, Math.PI);
     // Spawns with a little heading jitter, but cruises straight along the stream at its own speed.
     const dir = baseSpeed > 0 ? speed / baseSpeed : 0;
-    return this.spawn(def.id, x, z, Math.cos(heading) * speed, Math.sin(heading) * speed, spin, tick, rot, c.driftX * dir, c.driftZ * dir);
+    return this.spawn(def.id, x, z, cos(heading) * speed, sin(heading) * speed, spin, tick, rot, c.driftX * dir, c.driftZ * dir);
   }
 
   /**

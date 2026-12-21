@@ -16,6 +16,12 @@ const stress = (size: number | 'saved') => () => {
   location.href = u.toString();
 };
 
+/** The two render quality knobs (the player's settings). */
+export interface QualityKnobs {
+  pixelRatio: number;
+  shadows: boolean;
+}
+
 export class PerfHud {
   readonly stats = {
     fps: 0,
@@ -38,35 +44,20 @@ export class PerfHud {
   private simTicks = 0;
   private readonly bySystem = new Map<string, number>();
 
-  constructor(folder: GUI, view: GameRenderer, game: Game) {
+  constructor(folder: GUI, view: GameRenderer, game: Game, quality: QualityKnobs) {
     this.view = view;
     this.game = game;
     const s = this.stats;
-    folder.add(s, 'fps').listen().disable();
-    folder.add(s, 'frameMs').name('frame ms (avg)').listen().disable();
-    folder.add(s, 'worstMs').name('frame ms (worst)').listen().disable();
-    folder.add(s, 'simMs').name('sim ms / tick').listen().disable();
-    folder.add(s, 'simTop').name('slowest systems').listen().disable();
-    folder.add(s, 'drawCalls').name('draw calls').listen().disable();
-    folder.add(s, 'triangles').listen().disable();
-    folder.add(s, 'geometries').listen().disable();
-    folder.add(s, 'textures').listen().disable();
-    folder.add(s, 'programs').name('shader programs').listen().disable();
-    const ctx = view.ctx;
-    const quality = {
-      get pixelRatio(): number {
-        return ctx.pixelRatioCap;
-      },
-      set pixelRatio(v: number) {
-        ctx.pixelRatioCap = v;
-      },
-      get shadows(): boolean {
-        return view.shadows;
-      },
-      set shadows(v: boolean) {
-        view.shadows = v;
-      },
-    };
+    folder.add(s, 'fps').disable();
+    folder.add(s, 'frameMs').name('frame ms (avg)').disable();
+    folder.add(s, 'worstMs').name('frame ms (worst)').disable();
+    folder.add(s, 'simMs').name('sim ms / tick').disable();
+    folder.add(s, 'simTop').name('slowest systems').disable();
+    folder.add(s, 'drawCalls').name('draw calls').disable();
+    folder.add(s, 'triangles').disable();
+    folder.add(s, 'geometries').disable();
+    folder.add(s, 'textures').disable();
+    folder.add(s, 'programs').name('shader programs').disable();
     folder.add(quality, 'pixelRatio', 0.5, 2, 0.25).name(`pixel ratio cap (device ${devicePixelRatio})`);
     folder.add(quality, 'shadows').name('sun shadows');
     folder.add({ s64: stress(64) }, 's64').name('load stress station (64×64)');

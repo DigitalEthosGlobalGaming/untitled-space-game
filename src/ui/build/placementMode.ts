@@ -77,7 +77,8 @@ export class PlacementMode {
   private reason = '';
   private labelKey = '';
 
-  constructor(scene: THREE.Scene, game: Game, buildings: BuildingsView, range: Ring, preview: HighlightBoxes) {
+  /** `labels`: where the cost label goes (the renderer's CSS2D label scene). */
+  constructor(scene: THREE.Scene, game: Game, buildings: BuildingsView, range: Ring, preview: HighlightBoxes, labels: THREE.Object3D) {
     this.game = game;
     this.buildings = buildings;
     this.range = range;
@@ -89,7 +90,7 @@ export class PlacementMode {
     this.label = new CSS2DObject(this.labelEl);
     this.label.center.set(0, 1);
     this.label.visible = false;
-    scene.add(this.label);
+    labels.add(this.label);
   }
 
   setTool(tool: Tool | null): void {

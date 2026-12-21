@@ -11,11 +11,12 @@
 import type { Game } from '../../game/game';
 import { buildCatalog, unlockedGroups, type BuildEntry, type BuildGroup } from '../build/catalog';
 import { SLOT_ACTIONS } from '../input/actions';
+import { keyBadge } from '../input/keyHints';
 import { arrowNav, button, costChip, h } from './dom';
 
 /** Key badge for the number key that picks slot i (0-based), or null past the last slot key. */
 function slotKey(i: number): HTMLElement | null {
-  return i < SLOT_ACTIONS.length ? h('kbd', undefined, String(i + 1)) : null;
+  return SLOT_ACTIONS[i] ? keyBadge(SLOT_ACTIONS[i]) : null;
 }
 
 export class BuildPalette {

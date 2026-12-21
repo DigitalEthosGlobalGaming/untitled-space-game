@@ -47,13 +47,22 @@ export class Station {
     return Math.floor(z - this.originZ);
   }
 
-  /** One 1×1 wall rect per hull tile; the rect id is the tile index. */
-  wallRects(): WallRect[] {
+  /**
+   * One 1×1 wall rect per hull tile in the inclusive tile rect (default: the whole grid); the rect
+   * id is the tile index. Row-major, deterministic.
+   */
+  wallRects(x0 = 0, y0 = 0, x1 = this.grid.width - 1, y1 = this.grid.height - 1): WallRect[] {
     const g = this.grid;
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(g.width - 1, x1);
+    y1 = Math.min(g.height - 1, y1);
     const out: WallRect[] = [];
-    for (let i = 0; i < g.size; i++) {
-      if (isHullKind(g.kinds[i])) out.push({ id: i, tx: g.xOf(i), tz: g.yOf(i) });
-    }
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const i = g.index(x, y);
+        if (isHullKind(g.kinds[i])) out.push({ id: i, tx: x, tz: y });
+      }
     return out;
   }
 

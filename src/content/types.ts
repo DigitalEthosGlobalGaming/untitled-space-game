@@ -17,9 +17,11 @@ export type DebrisId = string;
 export type ResearchId = string;
 export type EventId = string;
 export type BehaviourId = string;
+export type TestId = string;
+export type QuotaId = string;
 
 /** The kinds of content held by the registry. */
-export type ContentKind = 'item' | 'building' | 'robot' | 'recipe' | 'lootTable' | 'debris' | 'research' | 'event';
+export type ContentKind = 'item' | 'building' | 'robot' | 'recipe' | 'lootTable' | 'debris' | 'research' | 'event' | 'test' | 'quota';
 
 export interface ItemQty {
   item: ItemId;
@@ -46,6 +48,11 @@ export interface ItemDef {
   smeltsInto?: ChanceYield[];
   /** Seconds to smelt one unit (before modifiers). Default 2. */
   smeltTime?: number;
+  /**
+   * Combustion fuel: seconds one unit keeps a combustion generator at full output (it burns slower
+   * at part load). Absent = not a fuel.
+   */
+  fuel?: number;
   description?: string;
 }
 
@@ -60,11 +67,11 @@ export interface BuildingDef {
   buildTime: number;
   inputSlots: number;
   outputSlots: number;
-  /** Power drawn while operating, in kW. */
+  /** Base power drawn from the network while built, in W (features add more, e.g. charging). */
   powerUse: number;
-  /** Power generated, in kW. */
+  /** Power generated, in W. */
   powerSupply?: number;
-  /** Energy storage, in kJ (batteries, the core). */
+  /** Stored energy capacity for the whole network (batteries, the Core). Shown in W like other power numbers. */
   powerStorage?: number;
   /** Radius in tiles that this building distributes power to (power nodes). */
   powerRadius?: number;
@@ -111,7 +118,7 @@ export interface BuildingPlacement {
 }
 
 /** Tile kinds construction can place. */
-export type BuildTileKind = 'floor' | 'wall' | 'door';
+export type BuildTileKind = 'floor' | 'wall' | 'door' | 'airlock';
 
 // ---------------------------------------------------------------- robots
 
@@ -264,7 +271,9 @@ export type RevealRule =
   /** Also needs a specific (non-prerequisite) node unlocked. */
   | { kind: 'nodeUnlocked'; node: ResearchId }
   /** Visible once the player has ever obtained an item. */
-  | { kind: 'itemDiscovered'; item: ItemId };
+  | { kind: 'itemDiscovered'; item: ItemId }
+  /** Visible once the parent's test has been passed (tiers opened by the test chain). */
+  | { kind: 'testPassed'; test: TestId };
 
 export interface ResearchUnlocks {
   buildings?: BuildingId[];
@@ -311,6 +320,83 @@ export interface EventDef {
   description?: string;
 }
 
+// ---------------------------------------------------------------- parent tests
+
+/**
+ * What a parent test asks for. Progress is measured live (build / hold / drones / research) or
+ * counted from the moment the test started (catch / survive).
+ */
+export type TestCondition =
+  /** Have `count` finished buildings of `building`. */
+  | { kind: 'build'; building: BuildingId; count: number }
+  /** Hold `count` of `item` in the Core's output plus storage crates. */
+  | { kind: 'hold'; item: ItemId; count: number }
+  /** Catch `count` debris pieces (of `debris` if given, any otherwise) after the test starts. */
+  | { kind: 'catch'; count: number; debris?: DebrisId }
+  /** An instance of storyteller event `event` ends after the test starts. */
+  | { kind: 'survive'; event: EventId }
+  /** Research node `node` is unlocked. */
+  | { kind: 'research'; node: ResearchId }
+  /** Have `count` drones. */
+  | { kind: 'drones'; count: number };
+
+export interface TestReward {
+  /** Items put in the Core's output (capped; overflow is dropped beside it). */
+  items?: ItemQty[];
+  /** Research nodes completed for free. */
+  research?: ResearchId[];
+  /** Storyteller events the parent sends (e.g. a bonus wreck), after `delayTicks`. */
+  events?: { id: EventId; delayTicks: number }[];
+}
+
+export interface TestDef {
+  id: TestId;
+  /** Short goal text, a few words ("Build a collector"). */
+  goal: string;
+  condition: TestCondition;
+  /**
+   * Research nodes gated by `{ kind: 'testPassed', test: id }` also open when this passes (derived
+   * from the research defs, not listed here).
+   */
+  reward: TestReward;
+  /** Storyteller event the parent sets up for this test (e.g. the storm to survive). */
+  event?: { id: EventId; delayTicks: number; /** Re-send this long after it ends while the test is still open. */ retryTicks?: number };
+  /** Parent line when the test starts / passes (else a generic line from the table). */
+  startLine?: string;
+  passLine?: string;
+}
+
+// ---------------------------------------------------------------- parent quotas
+
+/**
+ * A quota (T119): the parent wants `item` arriving at the Core at `perMinute`, kept up for
+ * `holdSeconds`. Quotas run one at a time, in definition order, beside the tests. Only new units
+ * count (catches, machine products): see sim/storyteller/quota.ts.
+ */
+export interface QuotaDef {
+  id: QuotaId;
+  item: ItemId;
+  /** Units a minute that must arrive. */
+  perMinute: number;
+  /** Seconds the rate must be kept up. */
+  holdSeconds: number;
+  /** Waits until this test has passed and this research is done. */
+  after?: { test?: TestId; research?: ResearchId };
+  reward: { items?: ItemQty[]; research?: ResearchId[] };
+  /** Parent line when it starts / is met (else a generic line from the table). */
+  startLine?: string;
+  passLine?: string;
+}
+
+// ---------------------------------------------------------------- parent lines
+
+export type ParentMood = 'dry' | 'curious' | 'approving' | 'testing' | 'warning';
+
+export interface ParentLine {
+  text: string;
+  mood?: ParentMood;
+}
+
 // ---------------------------------------------------------------- packs
 
 /** A bundle of content. The base game is one pack; mods/expansions add more. */
@@ -325,4 +411,8 @@ export interface ContentPack {
   debris?: DebrisDef[];
   research?: ResearchDef[];
   events?: EventDef[];
+  /** The parent's test chain, in order. */
+  tests?: TestDef[];
+  /** The parent's quotas, in order. */
+  quotas?: QuotaDef[];
 }

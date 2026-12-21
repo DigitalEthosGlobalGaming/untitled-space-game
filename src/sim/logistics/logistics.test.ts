@@ -75,6 +75,24 @@ describe('logistics', () => {
     expect(g.construction.siteReady(site)).toBe(true);
   });
 
+  it('a request takes from the source nearest the requester, not the one nearest the drone (B4)', () => {
+    const g = game();
+    const st = g.station;
+    // Requester: a platform blueprint east of the station; a crate of scrap right next to it
+    // (beside it, so the far pile is the shorter drone->source->requester walk).
+    const c = crate(g, 27, 22, 5, 'scrap_plate', 5);
+    expect(g.construction.place('platform', 27, 23)).toBeUndefined();
+    const site = g.construction.siteAt(st.grid.index(27, 23));
+    // A far output (a pile on the west side) with the drone standing on it.
+    const px = st.originX + 15.5;
+    const pz = st.originZ + 23.5;
+    const pile = dropPile(g.sim, st.grid.index(15, 23), px, pz, [{ item: 'scrap_plate', qty: 5 }]);
+    expect(pile).toBeGreaterThanOrEqual(0);
+    getBox(g.sim.world, g.coreEid, 'output')!.items = {}; // the Core offers nothing
+    const job = g.logistics.findJob(DRONE, { x: px, y: pz, capacity: 5 })!;
+    expect(job).toMatchObject({ kind: 'request', item: 'scrap_plate', from: c, to: site });
+  });
+
   it('removing an endpoint releases the reservations of jobs that touch it', () => {
     const g = game();
     giveCore(g, 'scrap_plate', 5);

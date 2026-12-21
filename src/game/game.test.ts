@@ -120,6 +120,38 @@ describe('Game (salvage slice)', () => {
     expect(g.physics.wallRects.some((r) => r.id === tile)).toBe(false);
   });
 
+  it('a wall edit rebuilds only the wall colliders of its own 16x16 chunk', () => {
+    const g = makeGame();
+    const grid = g.station.grid;
+    const C = g.config.floorChunkSize;
+    const cw = Math.ceil(grid.width / C);
+    const keyOf = (x: number, y: number) => Math.floor(y / C) * cw + Math.floor(x / C);
+    grid.setKind(grid.index(4, 4), TileKind.Wall);
+    grid.setKind(grid.index(40, 40), TileKind.Door);
+    steps(g, 1);
+    const keys = [...new Set(g.physics.wallRects.map((r) => keyOf(r.tx, r.tz)))];
+    expect(keys.length).toBe(3);
+    const before = new Map(keys.map((k) => [k, g.physics.wallChunkBody(k)]));
+    const builds = g.physics.wallChunkBuilds;
+
+    const tile = grid.index(21, 24); // west wall
+    grid.setKind(tile, TileKind.Floor);
+    steps(g, 1);
+    expect(g.physics.wallChunkBuilds).toBe(builds + 1);
+    const changed = keys.filter((k) => g.physics.wallChunkBody(k) !== before.get(k));
+    expect(changed).toEqual([keyOf(21, 24)]);
+    expect(g.physics.wallRects.some((r) => r.id === tile)).toBe(false);
+
+    grid.setKind(tile, TileKind.Wall);
+    steps(g, 1);
+    expect(g.physics.wallChunkBuilds).toBe(builds + 2);
+    expect(g.physics.wallRects.some((r) => r.id === tile)).toBe(true);
+    // A non-hull edit rebuilds no wall chunk.
+    grid.setKind(grid.index(24, 24), TileKind.Floor);
+    steps(g, 1);
+    expect(g.physics.wallChunkBuilds).toBe(builds + 2);
+  });
+
   it('caps the Core output: catch loot over the cap is lost (overflow event)', () => {
     const g = new Game({
       seed: 'cap',

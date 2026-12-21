@@ -89,3 +89,15 @@ export function wallSegments(mask: number, thickness: number): WallSegment[] {
   if (mask & N) out.push({ x: 0, z: -off, length: arm, alongZ: true });
   return out;
 }
+
+/**
+ * Door orientation (B5): does a door run N-S (along Z) rather than E-W? `hull` is the door's hull
+ * neighbour mask (walls, doors, airlocks), `walls` the same mask counting plain walls only. A door
+ * lines up with its wall run: a wall neighbour on an axis weighs more than a door neighbour, so a
+ * door beside another door in a different run (two N-S runs side by side) still follows its own
+ * walls. No preference either way (lone door, cross, corner of walls) keeps the E-W default.
+ */
+export function doorAlongZ(hull: number, walls: number): boolean {
+  const score = (a: number, b: number) => ((walls & a) ? 2 : 0) + ((walls & b) ? 2 : 0) + ((hull & a) ? 1 : 0) + ((hull & b) ? 1 : 0);
+  return score(N, S) > score(E, W);
+}

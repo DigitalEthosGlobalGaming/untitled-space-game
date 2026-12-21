@@ -86,7 +86,7 @@ describe('construction rules', () => {
     const c = g.construction;
     const grid = g.station.grid;
     expect(c.isTileMarked(grid.index(21, 21))).toBe(true); // wall
-    expect(c.isTileMarked(grid.index(22, 22))).toBe(true); // floor
+    expect(c.isTileMarked(grid.index(22, 22))).toBe(false); // starting-station platform (T111)
     expect(c.isTileMarked(grid.index(23, 26))).toBe(false); // airlock
     expect(c.isBuildingMarked(g.coreEid)).toBe(false);
     expect(c.isTileMarked(grid.index(23, 23))).toBe(false); // under the Core

@@ -9,6 +9,7 @@
  * - Emitters (generators, robots, …) add or remove O₂ in the room under their tile.
  */
 
+import { exp, hypot } from '../../core/dmath';
 import { NO_ROOM, type Room, type RoomDiff, RoomSystem } from '../grid/rooms';
 import { TileKind } from '../grid/tileGrid';
 
@@ -232,7 +233,7 @@ export class AtmosphereSystem {
       if (!g) continue;
       const total = g.o2 + g.other;
       if (total <= 0) continue;
-      const f = Math.exp(-dt / this.ventTau(room));
+      const f = exp(-dt / this.ventTau(room));
       g.o2 *= f;
       g.other *= f;
       if (g.o2 + g.other < this.config.ventEpsilon * room.size) {
@@ -449,7 +450,7 @@ export class AtmosphereSystem {
 }
 
 function normalise(v: VentVector, strength: number): VentVector {
-  const len = Math.hypot(v.x, v.y);
+  const len = hypot(v.x, v.y);
   if (len === 0 || strength <= 0) {
     v.x = 0;
     v.y = 0;

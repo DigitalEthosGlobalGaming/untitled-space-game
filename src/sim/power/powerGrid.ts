@@ -9,31 +9,55 @@
  * Walls stop power, doors carry it (T72): the PowerSystem floods each node's reach over the grid
  * (`terrain()`), refreshed only when the set of wall tiles changes.
  *
- * Demand is set each tick by the feature that knows it (collectors: standby + beam while pulling; chargers per
- * drone charging). Satisfaction lags one tick: `isPowered()` reports the last power tick.
+ * Buildings hold no energy of their own (T91): every registered building draws its base `powerUse`
+ * from its network each tick, plus any extra a feature adds with `addDemand` (collectors: beamPower
+ * while pulling; chargers: chargePower per drone charging). A building is powered only when its
+ * network serves that whole draw; otherwise it doesn't work. Only battery-type buildings
+ * (`powerStorage`: the Core, Batteries) store energy, for their whole network.
+ * Satisfaction lags one tick: `isPowered()` reports the last power tick.
  */
 import type { BuildingDef } from '../../content/types';
-import { Building } from '../ecs/components';
-import { exists, queryEntities, store } from '../ecs/world';
+import { Battery, Building } from '../ecs/components';
+import { exists, queryEntities, removeComponent, store } from '../ecs/world';
 import { TileKind, type TileGrid } from '../grid/tileGrid';
 import type { Sim } from '../world';
 import { floodReach, PowerSystem, type PowerNodeInfo, type PowerTerrain } from './powerSystem';
 
 export type PowerStatus = 'powered' | 'unpowered' | 'disconnected' | 'none';
 
+/**
+ * Player power priority per building (T99), stored in the ECS `Building.priority` field (saved
+ * with the world): 0 low, 1 normal (default), 2 high, 3 critical. In a brownout the lowest
+ * priority is shed first; within a priority, the building kind's base (tuning: chargers before
+ * collectors), then the newest building (highest eid) goes first. Deterministic.
+ */
+export const POWER_PRIORITY_MIN = 0;
+export const POWER_PRIORITY_MAX = 3;
+export const POWER_PRIORITY_DEFAULT = 1;
+export const POWER_PRIORITY_LABELS = ['low', 'normal', 'high', 'critical'] as const;
+
 export interface PowerGridTuning {
   /** Consumer shed order (higher = served first). */
   chargerPriority: number;
   collectorPriority: number;
-  /** Max battery charge/discharge rate as a multiple of the building's supply (min 10). */
+  /** Max battery charge/discharge rate as a multiple of the building's supply (W per W). */
   batteryRateFactor: number;
+  /** Max battery charge/discharge rate per stored joule of capacity (W per J). */
+  batteryCapacityRate: number;
+  /** Floor for the battery charge/discharge rate (W). */
+  batteryMinRate: number;
   /** Fraction of capacity batteries start with. */
   batteryStartFraction: number;
+  /** Shed order weight of one player priority step (must exceed every kind base priority). */
+  playerPriorityStep: number;
 }
 
 export interface PowerGridState {
+  /** Stored energy (J) of battery-type buildings (the Core, Batteries), keyed by eid. */
   batteries: Record<number, number>;
   satisfaction: Record<number, number>;
+  /** Generators shut down by a surge: [eid, tick it recovers]. Absent in older saves. */
+  outages?: [number, number][];
 }
 
 export function usesPower(def: BuildingDef): boolean {
@@ -53,7 +77,12 @@ export class PowerGrid {
   private readonly tuning: PowerGridTuning;
   /** eid -> def id registered (detects recycled ids). */
   private readonly known = new Map<number, string>();
-  private readonly demand = new Map<number, number>();
+  /** Extra draw this tick on top of each building's base powerUse (reset after every tick). */
+  private readonly extra = new Map<number, number>();
+  /** Supply caps for this tick (W), e.g. a combustion generator without fuel (reset after every tick). */
+  private readonly supplyCap = new Map<number, number>();
+  /** Generators shut down (power surge): eid -> tick their supply returns. */
+  private readonly outages = new Map<number, number>();
   /** Bumped when the PowerSystem is replaced (load), so layout versions never repeat. */
   private generation = 0;
   private coverageCache: { key: string; grid: TileGrid; map: Int32Array } | null = null;
@@ -66,9 +95,65 @@ export class PowerGrid {
     this.tuning = tuning;
   }
 
-  /** Request `watts` from a building this tick (reset after every tick). */
-  setDemand(eid: number, watts: number): void {
-    this.demand.set(eid, Math.max(0, watts));
+  /** Shut a generator down (supply 0) until `untilTick`. */
+  setOutage(eid: number, untilTick: number): void {
+    this.outages.set(eid, untilTick);
+  }
+
+  clearOutage(eid: number): void {
+    this.outages.delete(eid);
+  }
+
+  /** Is this generator shut down by a surge right now? */
+  isOutage(eid: number): boolean {
+    const until = this.outages.get(eid);
+    return until !== undefined && this.sim.tick < until;
+  }
+
+  /** A building's player power priority (0..3; POWER_PRIORITY_*). */
+  priority(eid: number): number {
+    if (!exists(this.sim.world, eid)) return POWER_PRIORITY_DEFAULT;
+    return clampPriority(store(this.sim.world, Building).priority[eid]!);
+  }
+
+  /** Shed order key the PowerSystem uses (higher = served first). */
+  private shedPriority(def: BuildingDef, playerPriority: number): number {
+    const t = this.tuning;
+    const base = def.tags.includes('charger') ? t.chargerPriority : t.collectorPriority;
+    return clampPriority(playerPriority) * t.playerPriorityStep + base;
+  }
+
+  /**
+   * Generators that can be shut down by a surge: built, registered, with power supply, not
+   * battery-type (so never the Core). Sorted by eid.
+   */
+  generators(): number[] {
+    const mods = this.sim.modifiers;
+    const w = this.sim.world;
+    const b = store(w, Building);
+    const out: number[] = [];
+    for (const eid of this.buildings()) {
+      if (!exists(w, eid)) continue;
+      const def = this.sim.registry.buildings.at(b.def[eid]!);
+      if ((def.powerStorage ?? 0) > 0 || def.behaviours.includes('core')) continue;
+      if (mods.getStat(def.id, 'powerSupply') > 0) out.push(eid);
+    }
+    return out;
+  }
+
+  /** Add `watts` of draw on top of a building's base powerUse for this tick (reset after every tick). */
+  addDemand(eid: number, watts: number): void {
+    if (watts > 0) this.extra.set(eid, (this.extra.get(eid) ?? 0) + watts);
+  }
+
+  /** Cap a generator's supply at `watts` for this tick only (reset after every tick; lowest cap wins). */
+  limitSupply(eid: number, watts: number): void {
+    this.supplyCap.set(eid, Math.max(0, Math.min(watts, this.supplyCap.get(eid) ?? Infinity)));
+  }
+
+  /** A building's requested draw last power tick (W): base powerUse plus any extra. */
+  draw(eid: number): number {
+    return this.system.getDemand(eid) * this.system.demandMultiplier;
   }
 
   /** Last tick: the building is in a network and its demand (if any) was served. */
@@ -172,8 +257,14 @@ export class PowerGrid {
     return [...this.known.keys()].sort((a, b) => a - b);
   }
 
+  /** Stored energy of a battery-type building (the Core, a Battery), 0 for others. */
   batteryCharge(eid: number): number {
     return this.system.getBatteryCharge(eid);
+  }
+
+  /** Storage capacity of a battery-type building, 0 for others (buildings hold no buffer of their own). */
+  batteryCapacity(eid: number): number {
+    return this.system.getBatteryCapacity(eid);
   }
 
   /** Add/remove buildings so the PowerSystem mirrors the ECS. */
@@ -200,29 +291,45 @@ export class PowerGrid {
     const mods = this.sim.modifiers;
     const w = this.sim.world;
     const b = store(w, Building);
+    const tick = this.sim.tick;
+    for (const [eid, until] of this.outages) if (tick >= until || !this.known.has(eid)) this.outages.delete(eid);
     for (const eid of this.known.keys()) {
       const def = this.sim.registry.buildings.at(b.def[eid]!);
-      this.system.setSupply(eid, this.noSky(eid, def) ? 0 : mods.getStat(def.id, 'powerSupply'));
-      this.system.setDemand(eid, this.demand.get(eid) ?? 0);
+      const out = this.outages.has(eid) || this.noSky(eid, def);
+      this.system.setSupply(eid, out ? 0 : Math.min(mods.getStat(def.id, 'powerSupply'), this.supplyCap.get(eid) ?? Infinity));
+      this.system.setPriority(eid, this.shedPriority(def, b.priority[eid]!));
+      this.system.setDemand(eid, mods.getStat(def.id, 'powerUse') + (this.extra.get(eid) ?? 0));
     }
-    this.demand.clear();
+    this.extra.clear();
+    this.supplyCap.clear();
     this.system.tick(dt);
   }
 
   getState(): PowerGridState {
-    return { batteries: this.system.snapshotBatteries(), satisfaction: this.system.snapshotSatisfaction() };
+    return {
+      batteries: this.system.snapshotBatteries(),
+      satisfaction: this.system.snapshotSatisfaction(),
+      outages: [...this.outages].sort((a, b) => a[0] - b[0]),
+    };
   }
 
-  /** Rebuild from the (already restored) ECS + grid, then restore battery charge. */
+  /**
+   * Rebuild from the (already restored) ECS + grid, then restore stored energy. Old saves (before
+   * T91) also gave battery-type buildings an unused ECS Battery buffer; it is dropped here.
+   */
   setState(s: PowerGridState): void {
     this.system = new PowerSystem();
     this.terrainState = null;
     this.generation++;
     this.known.clear();
-    this.demand.clear();
+    this.extra.clear();
+    this.outages.clear();
+    for (const [eid, until] of s?.outages ?? []) this.outages.set(eid, until);
     this.sync();
-    this.system.restoreBatteries(s.batteries);
-    this.system.restoreSatisfaction(s.satisfaction);
+    this.system.restoreBatteries(s?.batteries ?? {});
+    this.system.restoreSatisfaction(s?.satisfaction ?? {});
+    const w = this.sim.world;
+    for (const eid of queryEntities(w, [Building, Battery])) removeComponent(w, eid, Battery);
   }
 
   private add(eid: number, def: BuildingDef, x: number, y: number, w: number, h: number): void {
@@ -230,7 +337,7 @@ export class PowerGrid {
     const radius = def.powerRadius ?? 0;
     if (radius > 0) this.system.addNode({ id: eid, x: x + (w - 1) / 2, y: y + (h - 1) / 2, radius, footprint: { x, y, w, h } });
     const storage = def.powerStorage ?? 0;
-    const priority = def.tags.includes('charger') ? t.chargerPriority : t.collectorPriority;
+    const priority = this.shedPriority(def, exists(this.sim.world, eid) ? store(this.sim.world, Building).priority[eid]! : POWER_PRIORITY_DEFAULT);
     this.system.addBuilding({
       id: eid,
       x,
@@ -244,7 +351,7 @@ export class PowerGrid {
           ? {
               capacity: storage,
               charge: storage * t.batteryStartFraction,
-              maxRate: Math.max(10, (def.powerSupply ?? 0) * t.batteryRateFactor),
+              maxRate: Math.max(t.batteryMinRate, (def.powerSupply ?? 0) * t.batteryRateFactor, storage * t.batteryCapacityRate),
             }
           : undefined,
     });
@@ -256,6 +363,10 @@ export class PowerGrid {
     this.system.removeBuilding(eid);
     this.known.delete(eid);
   }
+}
+
+function clampPriority(p: number): number {
+  return Math.max(POWER_PRIORITY_MIN, Math.min(POWER_PRIORITY_MAX, Math.round(p)));
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {

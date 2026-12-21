@@ -4,10 +4,12 @@
 //   postStep : wall hits -> hullHit / impact detonations, over-pull detonations, hopper capture,
 //              structure strikes -> wrecked, out-of-bounds despawn
 // Events are plain objects, drained once per tick via drainEvents().
+import { hypot, sq } from '../../core/dmath.ts';
 import { STATE_STRIDE, type PhysicsWorld } from '../physics/physicsWorld.ts';
 import { DebrisField, DEFAULT_STREAM, type StreamConfig } from './debrisField.ts';
 import { HopperSystem } from './hopper.ts';
 import { TractorSystem } from './tractorBeam.ts';
+import { TugSystem } from './tug.ts';
 import { resolveTuning, type SalvageTuning } from './tuning.ts';
 import { shapeRadius, type DebrisDef, type DebrisInstance, type LootTable, type Rng, type SalvageEvent, type WreckCause } from './types.ts';
 
@@ -37,6 +39,7 @@ export class SalvageSim {
   readonly field: DebrisField;
   readonly tractor: TractorSystem;
   readonly hoppers: HopperSystem;
+  readonly tugs: TugSystem;
   readonly rng: Rng;
   tick = 0;
   /**
@@ -64,6 +67,7 @@ export class SalvageSim {
     const stream: StreamConfig = { ...DEFAULT_STREAM, ...opts.stream };
     this.field = new DebrisField(this.physics, opts.defs, stream, this.rng, this.tuning.despawnMargin, opts.allocId);
     this.tractor = new TractorSystem(this.physics, this.field, this.tuning, this.events);
+    this.tugs = new TugSystem(this.physics, this.field, this.tuning);
     const tables = new Map(opts.lootTables.map((t) => [t.id, t] as const));
     this.hoppers = new HopperSystem(this.physics, this.field, this.tractor, tables, this.rng, this.tuning, this.events);
   }
@@ -79,18 +83,33 @@ export class SalvageSim {
     const dt = this.physics.dt;
     this.field.update(dt, this.tick);
     this.tractor.update(dt, this.tick);
+    this.tugs.update(dt, (id) => this.tractor.locks.has(id));
     this.updateFloorCollision();
     this.applyStreamDrift(dt);
   }
 
   /**
-   * Beam-held debris passes over platforms (so it still reaches its hopper); free debris collides
+   * Hand tug (T115): yank a piece toward `tugs.target`. An automated beam on it lets go; a piece a
+   * player holds can't be tugged.
+   */
+  tug(entityId: number): boolean {
+    const d = this.field.get(entityId);
+    if (!d) return false;
+    const holders = [...(this.tractor.locks.get(entityId)?.emitterIds ?? [])];
+    if (holders.some((id) => this.tractor.getEmitter(id)?.mode === 'manual')) return false;
+    if (!this.tugs.start(d)) return false;
+    for (const id of holders) this.tractor.release(id, entityId);
+    return true;
+  }
+
+  /**
+   * Beam-held (or tugged) debris passes over platforms (so it still reaches its hopper); free debris collides
    * with them again once it no longer overlaps any.
    */
   private updateFloorCollision(): void {
     const s = this.physics.state;
     for (const d of this.field.list) {
-      if (this.tractor.locks.has(d.id)) {
+      if (d.tug || this.tractor.locks.has(d.id)) {
         if (!d.ghost) this.setGhost(d, true);
         continue;
       }
@@ -114,14 +133,14 @@ export class SalvageSim {
     const k = Math.min(1, dt / tau);
     const s = this.physics.state;
     for (const d of this.field.list) {
-      if (this.tractor.locks.has(d.id)) continue;
+      if (d.tug || this.tractor.locks.has(d.id)) continue;
       const slot = this.physics.slotOf(d.id);
       if (slot < 0) continue;
       const o = slot * STATE_STRIDE;
       const m = this.physics.mass(d.id);
       let tvx = d.driftVx;
       let tvz = d.driftVz;
-      if (!d.ghost && this.floorOverlap) [tvx, tvz] = this.deflect(d, s[o], s[o + 1], s[o + 3], s[o + 4], tvx, tvz);
+      if (!d.ghost && !d.direct && this.floorOverlap) [tvx, tvz] = this.deflect(d, s[o], s[o + 1], s[o + 3], s[o + 4], tvx, tvz);
       this.physics.applyImpulse(d.id, m * (tvx - s[o + 3]) * k, m * (tvz - s[o + 4]) * k);
     }
   }
@@ -131,7 +150,7 @@ export class SalvageSim {
    * the side that's open (on a tie, the side it's already moving to, else a fixed side).
    */
   private deflect(d: DebrisInstance, x: number, z: number, vx: number, vz: number, tvx: number, tvz: number): [number, number] {
-    const speed = Math.hypot(tvx, tvz);
+    const speed = hypot(tvx, tvz);
     if (speed < 1e-6) return [tvx, tvz];
     const ux = tvx / speed;
     const uz = tvz / speed;
@@ -170,12 +189,21 @@ export class SalvageSim {
       const lead = this.tractor.leadEmitter(lock.targetId)!;
       const o = this.physics.slotOf(lock.targetId) * STATE_STRIDE;
       const hx = lead.hopperX - s[o], hz = lead.hopperZ - s[o + 1];
-      const dist = Math.hypot(hx, hz);
+      const dist = hypot(hx, hz);
       if (dist < 1e-6) continue;
       const approach = (s[o + 3] * hx + s[o + 4] * hz) / dist;
       if (approach > vol.maxPullSpeed) {
         d.overpull += this.physics.dt;
         if (d.overpull >= (vol.fuse ?? 0)) this.queueExplosion(lock.targetId, 'overpull');
+      } else d.overpull = Math.max(0, d.overpull - this.physics.dt);
+    }
+    // Tugs burn the same fuse: one is safe, a quick series sets a volatile off.
+    for (const d of this.field.list) {
+      const vol = d.def.volatile;
+      if (!d.tug || !vol) continue;
+      if ((this.tugs.approach(d)?.speed ?? 0) > vol.maxPullSpeed) {
+        d.overpull += this.physics.dt;
+        if (d.overpull >= (vol.fuse ?? 0)) this.queueExplosion(d.id, 'overpull');
       } else d.overpull = Math.max(0, d.overpull - this.physics.dt);
     }
     for (const e of this.pendingExplosions) this.explode(e.id, e.cause);
@@ -255,17 +283,18 @@ export class SalvageSim {
     }
   }
 
-  /** A beam is pulling this piece and it is already inside the catch zone it is being pulled to. */
+  /** A beam (or tug) is pulling this piece and it is already inside the catch zone it is being pulled to. */
   private arriving(d: DebrisInstance): boolean {
     const lead = this.tractor.leadEmitter(d.id);
-    if (!lead) return false;
+    const to = lead ? { x: lead.hopperX, z: lead.hopperZ } : d.tug ? this.tugs.target : undefined;
+    if (!to) return false;
     const x = this.physics.x(d.id);
     const z = this.physics.z(d.id);
     const r = shapeRadius(d.def.shape);
     for (const h of this.hoppers.hoppers) {
-      if (h.disabled || h.x !== lead.hopperX || h.z !== lead.hopperZ) continue;
+      if (h.disabled || h.x !== to.x || h.z !== to.z) continue;
       const reach = h.radius + (h.addTargetRadius || h.instant ? r : 0);
-      if ((x - h.x) ** 2 + (z - h.z) ** 2 <= reach * reach) return true;
+      if (sq(x - h.x) + sq(z - h.z) <= reach * reach) return true;
     }
     return false;
   }

@@ -150,11 +150,22 @@ export class ThinkScheduler {
     return this.lastStats;
   }
 
+  /**
+   * Intervals are listed in the order they will fire (tick, then position within the tick), so a
+   * scheduler restored from this state thinks in exactly the same order as the original.
+   */
   getState(): ThinkSchedulerState {
-    return {
-      queue: [...this.queue],
-      intervals: [...this.intervals].map(([key, v]) => ({ key, every: v.every, next: v.next })),
-    };
+    const intervals: ThinkSchedulerState['intervals'] = [];
+    const seen = new Set<string>();
+    for (const tick of [...this.due.keys()].sort((a, b) => a - b)) {
+      for (const key of this.due.get(tick)!) {
+        const iv = this.intervals.get(key);
+        if (!iv || iv.next !== tick || seen.has(key)) continue; // stale entry
+        seen.add(key);
+        intervals.push({ key, every: iv.every, next: iv.next });
+      }
+    }
+    return { queue: [...this.queue], intervals };
   }
 
   setState(state: ThinkSchedulerState): void {

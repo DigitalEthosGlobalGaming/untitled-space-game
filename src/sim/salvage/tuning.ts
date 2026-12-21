@@ -37,6 +37,22 @@ export const SALVAGE_TUNING = {
   autoScoreDistance: 0.15,
   autoScoreHazard: 5,
 
+  // --- hand tug (tug.ts) ----------------------------------------------------
+  /** Impulse (N·s) of one tug: a piece gains tugImpulse / mass m/s toward the Core... */
+  tugImpulse: 20,
+  /** ...but never more than this speed toward it. */
+  tugMaxSpeed: 9,
+  /** Seconds a tug steers the piece before it rejoins the stream. */
+  tugDuration: 1,
+  /** Time constant (s) of the yank fading: distance per tug is about speed × this. */
+  tugDecayTime: 0.35,
+  /** Speed limit toward the ring = this × distance left (1/s), so a tug never overshoots it. */
+  tugBrakeGain: 2.2,
+  /** Within this distance (m) of its stop point a tugged piece settles on the ring and is caught. */
+  tugCatchBand: 1.5,
+  /** Time constant (s) of that settling. */
+  tugBrakeTime: 0.1,
+
   // --- hopper / catch quality ----------------------------------------------
   /** Speed (m/s) below which debris inside a hopper is consumed. */
   hopperCaptureSpeed: 1.2,

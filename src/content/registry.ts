@@ -10,9 +10,11 @@ import type {
   EventDef,
   ItemDef,
   LootTableDef,
+  QuotaDef,
   RecipeDef,
   ResearchDef,
   RobotDef,
+  TestDef,
 } from './types';
 
 export interface DefTable<T extends { id: string }> {
@@ -96,6 +98,10 @@ export interface ContentRegistry {
   readonly debris: DefTable<DebrisDef>;
   readonly research: DefTable<ResearchDef>;
   readonly events: DefTable<EventDef>;
+  /** The parent's test chain, in definition order. */
+  readonly tests: DefTable<TestDef>;
+  /** The parent's quotas, in definition order. */
+  readonly quotas: DefTable<QuotaDef>;
   /** Pack ids and versions, e.g. "base@1". Stored in saves. */
   readonly version: string;
   /** Table for a kind. */
@@ -137,6 +143,8 @@ export function createRegistry(
   const debris = new Table<DebrisDef>('debris');
   const research = new Table<ResearchDef>('research');
   const events = new Table<EventDef>('event');
+  const tests = new Table<TestDef>('test');
+  const quotas = new Table<QuotaDef>('quota');
 
   for (const p of packs) {
     p.items?.forEach((d) => items.add(d, errors));
@@ -147,6 +155,8 @@ export function createRegistry(
     p.debris?.forEach((d) => debris.add(d, errors));
     p.research?.forEach((d) => research.add(d, errors));
     p.events?.forEach((d) => events.add(d, errors));
+    p.tests?.forEach((d) => tests.add(d, errors));
+    p.quotas?.forEach((d) => quotas.add(d, errors));
   }
 
   const tables: Record<ContentKind, Table<{ id: string }>> = {
@@ -158,6 +168,8 @@ export function createRegistry(
     debris,
     research,
     event: events,
+    test: tests,
+    quota: quotas,
   };
 
   const statDefs = new Map<string, StatBearingDef>();
@@ -180,6 +192,8 @@ export function createRegistry(
     debris,
     research,
     events,
+    tests,
+    quotas,
     version: packs.map((p) => `${p.id}@${p.version}`).join('+'),
     problems: errors,
     table: (kind) => tables[kind],
@@ -241,6 +255,7 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
       range(`${w} smeltsInto '${y.item}'`, y.min, y.max);
       if (y.item === d.id) errors.push(`${w}: smelts into itself`);
     }
+    if (d.fuel !== undefined && !(d.fuel > 0)) errors.push(`${w}: fuel must be > 0`);
   }
 
   for (const d of r.buildings.all()) {
@@ -309,6 +324,7 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
     for (const rule of d.revealedBy) {
       if (rule.kind === 'nodeUnlocked' && !r.research.has(rule.node)) errors.push(`${w}: reveal rule references unknown node '${rule.node}'`);
       if (rule.kind === 'itemDiscovered') item(`${w} revealedBy`, rule.item);
+      if (rule.kind === 'testPassed' && !r.tests.has(rule.test)) errors.push(`${w}: reveal rule references unknown test '${rule.test}'`);
     }
   }
   // Prerequisite cycles.
@@ -330,5 +346,32 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
     const w = `event '${d.id}'`;
     behaviour(w, d.behaviour);
     if (!(d.weight >= 0)) errors.push(`${w}: weight must be >= 0`);
+  }
+
+  for (const d of r.tests.all()) {
+    const w = `test '${d.id}'`;
+    const c = d.condition;
+    if (!d.goal) errors.push(`${w}: empty goal`);
+    if ('count' in c && !(c.count >= 1)) errors.push(`${w}: count must be >= 1`);
+    if (c.kind === 'build' && !r.buildings.has(c.building)) errors.push(`${w}: unknown building '${c.building}'`);
+    if (c.kind === 'hold') item(w, c.item);
+    if (c.kind === 'catch' && c.debris !== undefined && !r.debris.has(c.debris)) errors.push(`${w}: unknown debris '${c.debris}'`);
+    if (c.kind === 'survive' && !r.events.has(c.event)) errors.push(`${w}: unknown event '${c.event}'`);
+    if (c.kind === 'research' && !r.research.has(c.node)) errors.push(`${w}: unknown research '${c.node}'`);
+    qtys(`${w} reward`, d.reward.items ?? []);
+    for (const n of d.reward.research ?? []) if (!r.research.has(n)) errors.push(`${w}: reward unknown research '${n}'`);
+    for (const e of d.reward.events ?? []) if (!r.events.has(e.id)) errors.push(`${w}: reward unknown event '${e.id}'`);
+    if (d.event && !r.events.has(d.event.id)) errors.push(`${w}: unknown event '${d.event.id}'`);
+  }
+
+  for (const d of r.quotas.all()) {
+    const w = `quota '${d.id}'`;
+    item(w, d.item);
+    if (!(d.perMinute > 0)) errors.push(`${w}: perMinute must be > 0`);
+    if (!(d.holdSeconds > 0)) errors.push(`${w}: holdSeconds must be > 0`);
+    if (d.after?.test !== undefined && !r.tests.has(d.after.test)) errors.push(`${w}: after unknown test '${d.after.test}'`);
+    if (d.after?.research !== undefined && !r.research.has(d.after.research)) errors.push(`${w}: after unknown research '${d.after.research}'`);
+    qtys(`${w} reward`, d.reward.items ?? []);
+    for (const n of d.reward.research ?? []) if (!r.research.has(n)) errors.push(`${w}: reward unknown research '${n}'`);
   }
 }

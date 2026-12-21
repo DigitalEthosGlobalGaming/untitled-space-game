@@ -23,13 +23,13 @@ export interface BuildGroup {
   entries: BuildEntry[];
 }
 
-const TILE_ORDER: Record<string, number> = { floor: 0, wall: 1, door: 2 };
+const TILE_ORDER: Record<string, number> = { floor: 0, wall: 1, door: 2, airlock: 3 };
 
 export function buildCatalog(game: Game): BuildEntry[] {
   const defs = game.sim.registry.buildings
     .all()
     .filter((d) => d.id !== 'core' && !d.unbuildable && !d.placeholder && d.buildCost.length > 0);
-  const tiles = defs.filter((d) => d.tile).sort((a, b) => TILE_ORDER[a.tile!]! - TILE_ORDER[b.tile!]!);
+  const tiles = defs.filter((d) => d.tile).sort((a, b) => (TILE_ORDER[a.tile!] ?? 9) - (TILE_ORDER[b.tile!] ?? 9));
   const others = defs.filter((d) => !d.tile);
   const out: BuildEntry[] = [];
   for (const d of tiles) {

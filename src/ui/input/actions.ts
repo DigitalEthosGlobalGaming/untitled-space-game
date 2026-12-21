@@ -12,12 +12,16 @@ export type ButtonAction =
   | 'pause'
   | 'buildMenu'
   | 'deconstruct'
+  /** Delete: destroy the selected drone (asks for a second press). */
+  | 'destroy'
   | 'overlayPower'
   | 'overlayAtmos'
   | 'overlayRooms'
   | 'overlayCollectors'
   | 'overlayMenu'
   | 'research'
+  | 'production'
+  | 'log'
   | 'undo'
   | 'rotateLeft'
   | 'rotateRight'
@@ -33,7 +37,66 @@ export type ButtonAction =
   | 'slot8'
   | 'slot9'
   | 'debug'
-  | 'wipeSave';
+  | 'wipeSave'
+  /** Toggle the audio mute. */
+  | 'mute'
+  /** Esc / Start: opens the pause menu once there is nothing left to cancel. */
+  | 'menu';
+
+/** Controls screen sections, in display order. */
+export const ACTION_GROUPS = ['Camera', 'Beam', 'Building', 'Overlays', 'Game', 'Debug'] as const;
+
+export interface ActionInfo {
+  label: string;
+  group: (typeof ACTION_GROUPS)[number];
+  /** Not rebindable (Esc must always back out). */
+  fixed?: boolean;
+  /** Not listed in the controls screen (mouse-only or internal). */
+  hidden?: boolean;
+}
+
+/**
+ * Every button action, for the controls screen. Adding a ButtonAction needs an entry here (the type
+ * enforces it) and, for a default key, one in DEFAULT_KEY_BINDINGS; rebinding and the key hints on
+ * buttons (`keyHint` in keyHints.ts) then work without further code.
+ */
+export const ACTION_INFO: Record<ButtonAction, ActionInfo> = {
+  rotateLeft: { label: 'Rotate left', group: 'Camera' },
+  rotateRight: { label: 'Rotate right', group: 'Camera' },
+  rotateReset: { label: 'Reset rotation', group: 'Camera' },
+  rotateSnap: { label: 'Snap rotation', group: 'Camera', hidden: true },
+  beamGrab: { label: 'Grab (left click)', group: 'Beam', hidden: true },
+  beamRelease: { label: 'Release (right click)', group: 'Beam', hidden: true },
+  pullGentle: { label: 'Gentle pull', group: 'Beam' },
+  place: { label: 'Place (left click)', group: 'Building', hidden: true },
+  buildMenu: { label: 'Construct', group: 'Building' },
+  deconstruct: { label: 'Deconstruct', group: 'Building' },
+  destroy: { label: 'Destroy drone', group: 'Building' },
+  undo: { label: 'Undo', group: 'Building' },
+  slot1: { label: 'Slot 1', group: 'Building' },
+  slot2: { label: 'Slot 2', group: 'Building' },
+  slot3: { label: 'Slot 3', group: 'Building' },
+  slot4: { label: 'Slot 4', group: 'Building' },
+  slot5: { label: 'Slot 5', group: 'Building' },
+  slot6: { label: 'Slot 6', group: 'Building' },
+  slot7: { label: 'Slot 7', group: 'Building' },
+  slot8: { label: 'Slot 8', group: 'Building' },
+  slot9: { label: 'Slot 9', group: 'Building' },
+  overlayPower: { label: 'Power overlay', group: 'Overlays' },
+  overlayAtmos: { label: 'Atmosphere overlay', group: 'Overlays' },
+  overlayRooms: { label: 'Rooms overlay', group: 'Overlays' },
+  overlayCollectors: { label: 'Collectors overlay', group: 'Overlays' },
+  overlayMenu: { label: 'Overlay list', group: 'Overlays' },
+  research: { label: 'Research', group: 'Game' },
+  production: { label: 'Production', group: 'Game' },
+  log: { label: 'Station log', group: 'Game' },
+  pause: { label: 'Pause', group: 'Game' },
+  mute: { label: 'Mute', group: 'Game' },
+  cancel: { label: 'Back / cancel', group: 'Game', fixed: true },
+  menu: { label: 'Pause menu', group: 'Game', fixed: true, hidden: true },
+  debug: { label: 'Debug panel', group: 'Debug' },
+  wipeSave: { label: 'Wipe autosave', group: 'Debug' },
+};
 
 export const SLOT_ACTIONS = ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6', 'slot7', 'slot8', 'slot9'] as const;
 
@@ -44,6 +107,8 @@ export type AxisAction = 'panX' | 'panY' | 'zoom' | 'rotate';
 export interface InputSource {
   /** Called once per frame before gameplay reads actions. */
   poll(state: ActionState, dt: number): void;
+  /** Remove listeners (end of the game session). */
+  dispose?(): void;
 }
 
 export class ActionState {
@@ -161,5 +226,10 @@ export class InputManager {
 
   endFrame(): void {
     this.state.endFrame();
+  }
+
+  dispose(): void {
+    for (const s of this.sources) s.dispose?.();
+    this.sources.length = 0;
   }
 }

@@ -11,6 +11,8 @@ export const BASE_BEHAVIOUR_IDS = [
   'storage',
   'crafter',
   'smelter',
+  'combustion_generator',
+  'recycler',
   'power_node',
   'power_producer',
   'power_storage',
@@ -21,6 +23,9 @@ export const BASE_BEHAVIOUR_IDS = [
   'event_debris_shower',
   'event_derelict',
   'event_solar_flare',
+  'event_debris_storm',
+  'event_derelict_signal',
+  'event_power_surge',
 ] as const;
 
 export function createBaseBehaviours(): BehaviourRegistry {

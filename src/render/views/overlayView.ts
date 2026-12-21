@@ -3,8 +3,8 @@
  *
  * - Power (T71): the floor (platform and door tiles) that power reaches, tinted on the floor surface
  *   (walls and buildings hide it) powered (green/cyan, shaded per network) or not (red: no
- *   supply; amber, pulsing: brownout); unreached floor a faint neutral; walls and open space
- *   untinted. Reach is the PowerSystem's flood (T72: walls stop it, doors carry it). Node markers,
+ *   supply; amber, pulsing: brownout); unreached floor untinted, so it keeps the dark of the
+ *   dimmed station the whole time (T92); walls and open space untinted. Reach is the PowerSystem's flood (T72: walls stop it, doors carry it). Node markers,
  *   powered buildings outlined green, unpowered ones red, and a supply/demand readout per network
  *   next to its source (the Core, else a generator, else a node).
  * - Atmosphere: room tiles tinted by O₂ (red vacuum -> amber thin -> green breathable -> cyan
@@ -45,8 +45,6 @@ const UNPOWERED = new THREE.Color(1.6, 0.2, 0.15);
 const TILE_POWERED = new THREE.Color(0.22, 0.72, 0.55);
 const TILE_NO_SUPPLY = new THREE.Color(0.85, 0.16, 0.12);
 const TILE_BROWNOUT = new THREE.Color(0.95, 0.5, 0.12);
-/** Floor power doesn't reach: a faint neutral, so the gaps read. */
-const TILE_UNREACHED = new THREE.Color(0.16, 0.18, 0.2);
 /** Power tile layer opacity and colour saturation (T58: toned down from 0.42 / full). */
 const POWER_TILE_OPACITY = 0.26;
 const POWER_TILE_SATURATION = 0.7;
@@ -56,8 +54,6 @@ const FADE_TIME = 0.35;
 const RIPPLE_SPEED = 24;
 const RIPPLE_RING = 1;
 const RIPPLE_RING_FADE = 0.35;
-/** Seconds unreached (unpowered) tiles take to fade in after the wave passes the last tile. */
-const RIPPLE_LATE_FADE = 0.5;
 /** Dim plane opacity at full fade. */
 const DIM_OPACITY = 0.38;
 const BREACH = new THREE.Color(1.8, 0.15, 0.1);
@@ -138,6 +134,8 @@ export class OverlayView {
   private readonly dots: THREE.InstancedMesh;
   private readonly powerBoxes: HighlightBoxes;
   private readonly readouts = new Map<number, { obj: CSS2DObject; el: HTMLElement }>();
+  /** Label root following the power layer (CSS2D labels render from their own scene). */
+  private readonly readoutRoot: THREE.Object3D;
   private powerKey = '';
   /** Power buildings shown, with their footprints (rebuilt with the layout). */
   private powerBlds: { eid: number; fp: { x: number; y: number; w: number; h: number } }[] = [];
@@ -159,7 +157,7 @@ export class OverlayView {
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
 
-  constructor(scene: THREE.Scene, game: Game) {
+  constructor(scene: THREE.Scene, game: Game, labelAnchor: (follow: THREE.Object3D) => THREE.Object3D) {
     this.game = game;
     scene.add(this.root);
     this.root.visible = false;
@@ -178,6 +176,7 @@ export class OverlayView {
     this.powerBoxes = new HighlightBoxes(this.power, 512, { fill: 0.07, edge: 0.65, renderOrder: ORDER + 5 });
     for (const g of [this.power, this.atmos, this.roomsGroup, this.collectorsGroup]) g.visible = false;
     this.power.add(this.dots);
+    this.readoutRoot = labelAnchor(this.power);
   }
 
   /** (Re)create the tile layers for the current grid. */
@@ -269,9 +268,10 @@ export class OverlayView {
     tiles.reveal = front;
     const over = (front - this.rippleMax - 2) / RIPPLE_SPEED;
     tiles.ring = RIPPLE_RING * (over <= 0 ? 1 : Math.max(0, 1 - over / RIPPLE_RING_FADE));
-    // Unreached tiles (distance rippleMax + 1) fade in quietly once the wave is done, no ring.
-    const late = (front - this.rippleMax - 1) / RIPPLE_SPEED / RIPPLE_LATE_FADE;
-    tiles.setLate(this.rippleMax + 0.5, Math.min(1, Math.max(0, late)));
+    // Unreached tiles (distance rippleMax + 1) are never drawn: they stay the dimmed floor's dark
+    // throughout. (They used to fade in a faint neutral once the wave was done, which read as the
+    // dark floor lightening when the ripple finished: T92.) Late = hidden, as a safety net.
+    tiles.setLate(this.rippleMax + 0.5, 0);
     if (!refresh) return;
     this.refreshPowerTiles();
     const boxes: BoxSpec[] = [];
@@ -372,15 +372,15 @@ export class OverlayView {
         q[tail++] = n;
       }
     }
-    // Tiles the wave never reaches (unpowered floor) appear as it finishes, not at the start: at
-    // distance 0 they lit up first and made the wave look like it came in from the edges. The
-    // shader treats them as "late" (setLate): a quiet fade, no front ring (T85).
+    // Tiles the wave never reaches (unpowered floor) sit past the last ring, so the front never
+    // runs over them (at distance 0 the wave looked like it came in from the edges, T85). They
+    // are untinted and "late" (setLate, k = 0): they stay dark (T92).
     for (let i = 0; i < N; i++) if (d[i]! < 0) d[i] = max + 1;
     this.rippleMax = max;
     this.powerTiles?.setDistances(d);
   }
 
-  /** Tint floor by its network's state, unreached floor faintly (cheap: texel writes only). */
+  /** Tint floor by its network's state, unreached floor left dark (cheap: texel writes only). */
   private refreshPowerTiles(): void {
     const g = this.game;
     const grid = g.station.grid;
@@ -405,9 +405,9 @@ export class OverlayView {
       // Only floor (platform, door, airlock) is tinted: not open space in reach, never walls.
       const k = kinds[i];
       if (k === TileKind.Vacuum || k === TileKind.Wall) continue;
+      // Unreached floor stays untinted: the dimmed station's dark (T92).
       const s = id >= 0 ? state.get(id) : undefined;
       if (s) tint.set(i, s.c, s.mode);
-      else tint.set(i, TILE_UNREACHED, 1);
     }
     // Powered buildings: their tiles a lighter shade of their network's tint, so they stand out.
     for (const b of this.powerBlds) {
@@ -453,20 +453,20 @@ export class OverlayView {
         el.className = 'overlay-readout';
         const obj = new CSS2DObject(el);
         obj.center.set(0.5, 1);
-        this.power.add(obj);
+        this.readoutRoot.add(obj);
         r = { obj, el };
         this.readouts.set(net.id, r);
       }
       r.obj.position.set(st.originX + fp.x + fp.w / 2, 2.6, st.originZ + fp.y + fp.h / 2);
       r.el.style.borderColor = `#${this.netColor(net.id, order).getHexString()}`;
-      const bat = net.batteryCapacity > 0 ? ` · ▮ ${Math.round((100 * net.batteryCharge) / net.batteryCapacity)}%` : '';
+      const bat = net.batteryCapacity > 0 ? ` · ▮ ${Math.round(net.batteryCharge).toLocaleString('en-US')} / ${Math.round(net.batteryCapacity).toLocaleString('en-US')} W` : '';
       const text = `${net.demand.toFixed(0)} / ${net.generation.toFixed(0)} W${bat}`;
       r.el.classList.toggle('bad', net.brownout);
       if (r.el.textContent !== text) r.el.textContent = text;
     }
     for (const [id, r] of this.readouts) {
       if (seen.has(id)) continue;
-      this.power.remove(r.obj);
+      this.readoutRoot.remove(r.obj);
       r.el.remove();
       this.readouts.delete(id);
     }

@@ -69,6 +69,18 @@ describe('PowerSystem', () => {
     expect([p.getSatisfaction(1), p.getSatisfaction(2), p.getSatisfaction(3)]).toEqual([0, 1, 1]);
   });
 
+  it('a big load that does not fit is shed without blacking out smaller loads after it (T91)', () => {
+    const p = new PowerSystem();
+    p.addNode({ id: 1, x: 0, y: 0, radius: 10 });
+    p.addBuilding({ id: 100, x: 1, y: 0, supply: 20 });
+    p.addBuilding({ id: 2, x: 2, y: 0, demand: 22, priority: 5 }); // a hub charging four drones
+    p.addBuilding({ id: 3, x: 3, y: 0, demand: 1, priority: 3 }); // standby loads
+    p.addBuilding({ id: 4, x: 4, y: 0, demand: 0.5, priority: 3 });
+    p.tick(1);
+    expect([p.getSatisfaction(2), p.getSatisfaction(3), p.getSatisfaction(4)]).toEqual([0, 1, 1]);
+    expect(p.getNetworks()[0].brownout).toBe(true);
+  });
+
   it('charges batteries from surplus and discharges them in a deficit', () => {
     const p = new PowerSystem();
     p.addNode({ id: 1, x: 0, y: 0, radius: 10 });

@@ -28,6 +28,11 @@ export const DOOR_PANEL = { width: 0.62, height: 0.86, thickness: 0.1, slide: 0.
 export const DOOR_JAMB = { width: (1 - DOOR_PANEL.width) / 2, height: 0.95, thickness: WALL_THICKNESS };
 /** Door open/close speed (fraction per second). */
 export const DOOR_SPEED = 4;
+/**
+ * Airlocks (T103): the door's jambs in an amber-trimmed tone, two thinner panels (inner and outer
+ * leaf, `offset` from the wall centre line, never both open) and a cycle light over the opening.
+ */
+export const AIRLOCK = { panelThickness: 0.07, offset: 0.17, lightY: 1.05, lightSize: 0.55 };
 
 /** Linear multipliers on the kit's colormap so surfaces read apart from the top-down camera. */
 export const TONES = {
@@ -38,4 +43,9 @@ export const TONES = {
   doorClosed: [1.7, 1.05, 0.35],
   doorOpen: [0.4, 1.6, 1.2],
   airlock: [1.8, 0.55, 0.3],
+  /** Airlock jambs: darker, warm (amber trim) so an airlock reads apart from a door. */
+  airlockFrame: [1.15, 0.72, 0.3],
+  /** Airlock cycle light: amber while cycling, green when ready (HDR: blooms). */
+  airlockCycling: [2.6, 1.3, 0.2],
+  airlockReady: [0.35, 2.2, 0.8],
 } as const satisfies Record<string, readonly [number, number, number]>;

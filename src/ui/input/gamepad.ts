@@ -1,6 +1,6 @@
 /**
  * Gamepad stub (standard mapping): left stick pans, right stick moves a virtual cursor,
- * RT grabs, LT releases, A places, B cancels, Start pauses, LB = gentle pull, Y = build menu, X = deconstruct tool,
+ * RT grabs, LT releases, A places, B cancels, Start opens the pause menu, LB = gentle pull, Y = build menu, X = deconstruct tool,
  * d-pad left/right = power/atmosphere overlay, Back = research tree, RB / d-pad up = rotate the
  * camera 90° right / left, right-stick click = reset the rotation.
  * Untested on hardware; mappings are data.
@@ -12,7 +12,7 @@ export const DEFAULT_PAD_BUTTONS: Record<number, ButtonAction[]> = {
   6: ['beamRelease'], // LT
   0: ['place'], // A
   1: ['cancel'], // B
-  9: ['pause'], // Start
+  9: ['menu'], // Start
   4: ['pullGentle'], // LB
   3: ['buildMenu'], // Y
   2: ['deconstruct'], // X

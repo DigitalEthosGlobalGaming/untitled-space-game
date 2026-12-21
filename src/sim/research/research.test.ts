@@ -74,8 +74,10 @@ describe('research visibility', () => {
       for (const b of d.unlocks.buildings ?? []) expect([d.id, b, !!registry.buildings.get(b).placeholder]).toEqual([d.id, b, false]);
     for (const id of ['charger', 'storage_crate_large', 'power_node'])
       expect([id, registry.research.all().some((d) => d.unlocks.buildings?.includes(id))]).toEqual([id, true]);
-    // Unlocking in definition order reveals everything (no orphaned nodes).
+    // Unlocking in definition order reveals everything (no orphaned nodes), once the parent's
+    // tests are passed (some nodes are gated by them).
     const r = new ResearchState();
+    for (const t of registry.tests.all()) r.passedTests.add(t.id);
     for (const d of registry.research.all()) {
       expect([d.id, isResearchAvailable(d, r)]).toEqual([d.id, true]);
       r.unlocked.add(d.id);
@@ -166,9 +168,7 @@ describe('research delivery', () => {
     g.sim.completeResearch('core_uplink');
     g.sim.completeResearch('storage_crates');
     expect(g.construction.canPlace('storage_crate_large', 22, 22).reason).toBe('locked');
-    giveCore(g, 'data_core', 2);
-    giveCore(g, 'scrap_plate', 8);
-    giveCore(g, 'gear', 2);
+    for (const c of g.sim.registry.research.get('bulk_storage').cost) giveCore(g, c.item, c.qty);
     send(g, 'research.start', { node: 'bulk_storage' });
     // The Core feeds research straight from its own output: no drones needed.
     steps(g, 10, () => g.sim.research.isUnlocked('bulk_storage'));
@@ -208,40 +208,40 @@ describe('research delivery', () => {
     const g = game();
     g.sim.completeResearch('core_uplink');
     g.sim.completeResearch('storage_crates');
-    giveCore(g, 'data_core', 2);
+    giveCore(g, 'data_core', 1);
     send(g, 'research.start', { node: 'servo_tuning' });
     steps(g, 3);
-    expect(g.sim.research.delivered).toEqual({ data_core: 2 });
+    expect(g.sim.research.delivered).toEqual({ data_core: 1 });
     expect(g.itemCount('data_core')).toBe(0);
     send(g, 'research.start', { node: 'bulk_storage' });
     steps(g, 3);
     expect(g.sim.research.active).toBe('bulk_storage');
     expect(g.sim.research.queue).toEqual(['servo_tuning']);
     // Refunded to the Core, then fed into the new node's data requirement.
-    expect(g.sim.research.delivered).toEqual({ data_core: 2 });
+    expect(g.sim.research.delivered).toEqual({ data_core: 1 });
     send(g, 'research.dequeue', { node: 'bulk_storage' });
     steps(g, 3);
     // servo_tuning resumes and takes the data again.
     expect(g.sim.research.active).toBe('servo_tuning');
-    expect(g.sim.research.delivered).toEqual({ data_core: 2 });
+    expect(g.sim.research.delivered).toEqual({ data_core: 1 });
     send(g, 'research.dequeue', { node: 'servo_tuning' });
     steps(g, 3);
     expect(g.sim.research.active).toBeNull();
-    expect(g.itemCount('data_core')).toBe(2);
+    expect(g.itemCount('data_core')).toBe(1);
   });
 
   it('save round-trip mid-research keeps the active node, queue and deliveries', () => {
     const g = game();
     g.sim.completeResearch('core_uplink');
     g.sim.completeResearch('storage_crates');
-    giveCore(g, 'data_core', 2);
+    giveCore(g, 'data_core', 1);
     giveCore(g, 'gear', 1);
     send(g, 'research.start', { node: 'servo_tuning' });
     send(g, 'research.queue', { node: 'bulk_storage' });
     steps(g, 3);
     expect(g.research.active()!.items).toEqual([
-      { item: 'data_core', delivered: 2, required: 2 },
-      { item: 'gear', delivered: 1, required: 4 },
+      { item: 'data_core', delivered: 1, required: 1 },
+      { item: 'gear', delivered: 1, required: 3 },
       { item: 'wire', delivered: 0, required: 2 },
     ]);
 
@@ -251,11 +251,11 @@ describe('research delivery', () => {
     expect(loadSnapshot(b.sim, parseSnapshot(json))).toEqual([]);
     expect(b.sim.research.active).toBe('servo_tuning');
     expect(b.sim.research.queue).toEqual(['bulk_storage']);
-    expect(b.sim.research.delivered).toEqual({ data_core: 2, gear: 1 });
-    expect(b.research.remaining()).toEqual({ gear: 3, wire: 2 });
+    expect(b.sim.research.delivered).toEqual({ data_core: 1, gear: 1 });
+    expect(b.research.remaining()).toEqual({ gear: 2, wire: 2 });
 
     for (const x of [g, b]) {
-      giveCore(x, 'gear', 3);
+      giveCore(x, 'gear', 2);
       giveCore(x, 'wire', 2);
       steps(x, 5);
       expect(x.sim.research.isUnlocked('servo_tuning')).toBe(true);

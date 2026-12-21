@@ -8,10 +8,19 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, t
   return el;
 }
 
-export function icon(item: string, cls = 'holo-icon'): HTMLImageElement {
+/** Item tooltip text (name, what it smelts into, fuel value), installed by the app. */
+let itemTitle: ((item: string) => string) | null = null;
+
+export function setItemTitles(fn: ((item: string) => string) | null): void {
+  itemTitle = fn;
+}
+
+/** An item icon; it carries the item's tooltip unless `titled` is false (own tooltip nearby). */
+export function icon(item: string, cls = 'holo-icon', titled = true): HTMLImageElement {
   const img = h('img', cls);
   img.src = itemIconUrl(item);
   img.alt = '';
+  if (titled && itemTitle) img.title = itemTitle(item);
   return img;
 }
 
@@ -73,6 +82,25 @@ const SVG: Record<string, string> = {
   research: '<circle cx="8" cy="8" r="2.2"/><circle cx="2.8" cy="3.2" r="1.5"/><circle cx="13.2" cy="3.2" r="1.5"/><circle cx="8" cy="14" r="1.5"/><path d="M8 8 2.8 3.2M8 8l5.2-4.8M8 8v6" stroke="currentColor" stroke-width="1.2"/>',
   drone: '<rect x="3" y="5" width="10" height="5.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5" cy="12.5" r="1.6"/><circle cx="11" cy="12.5" r="1.6"/><path d="M8 5V2.5" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="2" r="1"/>',
   atmosphere: '<circle cx="5.5" cy="9.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="6" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="12.5" r="1.5"/>',
+  /** Bin: destroy (drones). */
+  bin: '<path d="M2.5 4h11M6 4V2.5h4V4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 4.5l.8 9.5h6.4l.8-9.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6.6 6.5v5.5M9.4 6.5v5.5" stroke="currentColor" stroke-width="1.2"/>',
+  /** Recycle: deconstruct (buildings; materials partly come back). */
+  recycle:
+    '<path d="M5.2 6.2 7.4 2.6a.7.7 0 0 1 1.2 0l1.6 2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8.9 4.2l1.4 1.1.2-1.8z"/><path d="M11.6 7.4l1.9 3.3a.7.7 0 0 1-.6 1.1H9.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.6 10.6 9.3 11.8l1.6.8z"/><path d="M7 11.8H3.1a.7.7 0 0 1-.6-1.1L4.1 8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.4 9.1l1.3-1.6-1.8-.3z"/>',
+  /** Speaker: audio settings. */
+  speaker: '<path d="M2 6h3l4-3.5v11L5 10H2z"/><path d="M11 5.2a4 4 0 0 1 0 5.6M12.8 3.2a6.8 6.8 0 0 1 0 9.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
+  /** Speaker, muted. */
+  muted: '<path d="M2 6h3l4-3.5v11L5 10H2z"/><path d="M11 6l4 4M15 6l-4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>',
+  /** Flame: on fire. */
+  fire: '<path d="M8 1.5c.5 2.6 3.8 4 3.8 7.8A3.8 3.8 0 0 1 8 13.2a3.8 3.8 0 0 1-3.8-3.9c0-1.9 1.1-2.9 1.8-4 .3 1.2.9 1.9 1.6 2.2C7.4 5.4 7.4 3.6 8 1.5z"/>',
+  /** Air: an O₂ bubble. */
+  air: '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6.2" cy="6.2" r="1.3"/>',
+  /** Bars: production rates. */
+  rates: '<path d="M1.5 14.5h13" stroke="currentColor" stroke-width="1.4"/><rect x="2.5" y="8" width="2.6" height="5"/><rect x="6.7" y="4.5" width="2.6" height="8.5"/><rect x="10.9" y="1.5" width="2.6" height="11.5"/>',
+  /** Lines with marks: station log. */
+  log: '<path d="M5.5 3.5h9M5.5 8h9M5.5 12.5h6" stroke="currentColor" stroke-width="1.5"/><circle cx="2.4" cy="3.5" r="1.1"/><circle cx="2.4" cy="8" r="1.1"/><circle cx="2.4" cy="12.5" r="1.1"/>',
+  /** Clear (X): discard a stack. */
+  clear: '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
 };
 
 /** Small inline status / tool icon (coloured by `currentColor`). */

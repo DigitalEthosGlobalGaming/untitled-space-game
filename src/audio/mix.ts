@@ -85,3 +85,49 @@ export class VoiceLimiter {
     for (const id of this.voices.keys()) if (!filter || filter(id)) this.voices.delete(id);
   }
 }
+
+/** Bus volume sliders (settings panel) run in dB over this range; the bottom stop is silence. */
+export const BUS_DB_MIN = -40;
+export const BUS_DB_MAX = 6;
+
+/** Clamp a slider dB value to the slider range (non-finite = silence). */
+export function clampBusDb(db: number): number {
+  if (!Number.isFinite(db)) return BUS_DB_MIN;
+  return Math.max(BUS_DB_MIN, Math.min(BUS_DB_MAX, db));
+}
+
+/** Bus slider dB -> linear gain; the bottom of the range is off (0), not merely quiet. */
+export function busDbToGain(db: number): number {
+  const d = clampBusDb(db);
+  return d <= BUS_DB_MIN ? 0 : dbToGain(d);
+}
+
+/** Slider label: "-12 dB", "+3 dB", "0 dB", "off". */
+export function formatDb(db: number): string {
+  const d = Math.round(clampBusDb(db));
+  if (d <= BUS_DB_MIN) return 'off';
+  return `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)} dB`;
+}
+
+/** Old 0..1 slider settings (squared gain) -> dB, for migrating saved levels. */
+export function legacySliderToDb(s: number): number {
+  return clampBusDb(gainToDb(sliderToGain(s)));
+}
+
+/**
+ * The station hum follows the Core's power (T107). `powered`: the Core's network makes or stores
+ * power; `brownout`: it is shedding load. Returns the hum's extra level (dB; -Infinity = out) and
+ * playback rate (a sagging hum runs slow).
+ */
+export function humForPower(powered: boolean, brownout: boolean): { db: number; rate: number } {
+  if (!powered) return { db: -Infinity, rate: 0.55 };
+  if (brownout) return { db: -9, rate: 0.86 };
+  return { db: 0, rate: 1 };
+}
+
+/** Low-pass cutoff (Hz) on the effects / ambience buses: wide open, muffled while a breach vents. */
+export function muffleCutoff(breach: number): number {
+  const k = Math.max(0, Math.min(1, breach));
+  // Exponential sweep 20 kHz -> 650 Hz.
+  return 20000 * Math.pow(650 / 20000, k);
+}

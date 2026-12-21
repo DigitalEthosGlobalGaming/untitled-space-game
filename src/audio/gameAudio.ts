@@ -7,7 +7,17 @@
  *   starts then.
  * - World sounds (sfx bus) are panned/attenuated from the camera's view centre, voice-limited, and
  *   stopped while the game is paused; UI sounds keep working.
- * - N toggles mute.
+ * - The 'mute' action (N) toggles mute.
+ * - Story (T95-T99): test ticks, the parent's synthesised voice (voiceSynth.ts), a storm rumble
+ *   loop while a debris storm runs, a second, fainter derelict ping. Power surge (T112): crackles
+ *   speeding up on the warned generator, a zap + electric crack + falling power-down whine at the
+ *   trip, a stray crackle now and then while it's out, a rising hum + spin-up when it's back.
+ * - Station (T101-T107): bus levels are dB sliders (settings panel, AudioPanel). The effects and
+ *   ambience buses run through one low-pass ("muffle") that closes while a breach vents; the
+ *   breach itself roars (a synthesised noise loop, outside the muffle) as long as air is leaving.
+ *   The station hum follows the Core's power: it sags in a brownout and spins down when the
+ *   Core's network has no power, spinning back up on recovery. Ejections whoosh, airlocks hiss,
+ *   burning generators crackle (noiseSynth.ts).
  */
 import { Howl, Howler } from 'howler';
 import type GUI from 'lil-gui';
@@ -17,52 +27,26 @@ import type { Game } from '../game/game';
 import { Site } from '../sim/construction/construction';
 import { Position } from '../sim/ecs/components';
 import { store } from '../sim/ecs/world';
+import { SIM_HZ } from '../sim/world';
 import type { ActionState, ButtonAction } from '../ui/input/actions';
+import { VOICE_TIMING } from '../ui/story/voiceLine';
+import { playVoice, voicePattern } from './voiceSynth';
 import { CameraListener } from './cameraListener';
-import { dbToGain, dbToSlider, sliderToGain, spatialize, VoiceLimiter } from './mix';
-import { BUS_DEFAULT_DB, cueFor, EVENT_CUES, soundDef, SOUNDS, type BusId, type SoundCue, type SoundId } from './sounds';
+import { busDbToGain, dbToGain, humForPower, muffleCutoff, spatialize, VoiceLimiter } from './mix';
+import { AudioLevels } from './levels';
+import { BUS_KEYS, type AudioSettings } from './settings';
+import { NOISE_SHOTS, NoiseLoop, playNoise, playTone, TONE_SHOTS, type NoiseShotId, type ToneShotId } from './noiseSynth';
+import { cueFor, EVENT_CUES, soundDef, SOUNDS, type BusId, type SoundCue, type SoundId } from './sounds';
 
-const STORAGE_KEY = 'jev.audio.v1';
 /**
  * Toolbar actions (button or hotkey): each gives the same switch click, and the panel it opens or
  * closes stays quiet, so Construct, Deconstruct, Research and Overlays all sound alike (T86).
  */
-const TOOL_ACTIONS: ButtonAction[] = ['buildMenu', 'deconstruct', 'research', 'overlayPower', 'overlayAtmos', 'overlayRooms', 'overlayCollectors', 'overlayMenu'];
+const TOOL_ACTIONS: ButtonAction[] = ['buildMenu', 'deconstruct', 'research', 'production', 'log', 'overlayPower', 'overlayAtmos', 'overlayRooms', 'overlayCollectors', 'overlayMenu'];
 /** Panel open/close sounds are skipped this long after a toolbar action (ms). */
 const TOOL_PANEL_QUIET_MS = 250;
 /** Clickable UI elements that get hover/click sounds (lil-gui debug panel excluded). */
 const BUTTON_SELECTOR = 'button, .holo-btn, [role="button"]';
-
-export interface AudioSettings {
-  master: number;
-  sfx: number;
-  ui: number;
-  ambient: number;
-  music: number;
-  muted: boolean;
-}
-
-function defaultSettings(): AudioSettings {
-  return {
-    master: dbToSlider(BUS_DEFAULT_DB.master),
-    sfx: dbToSlider(BUS_DEFAULT_DB.sfx),
-    ui: dbToSlider(BUS_DEFAULT_DB.ui),
-    ambient: dbToSlider(BUS_DEFAULT_DB.ambient),
-    music: dbToSlider(BUS_DEFAULT_DB.music),
-    muted: false,
-  };
-}
-
-function loadSettings(): AudioSettings {
-  const s = defaultSettings();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) Object.assign(s, JSON.parse(raw) as Partial<AudioSettings>);
-  } catch {
-    // ignore bad/unavailable storage
-  }
-  return s;
-}
 
 /** The hover/click-sound button under an event target, if any. */
 function button(t: EventTarget | null): Element | null {
@@ -70,6 +54,9 @@ function button(t: EventTarget | null): Element | null {
   if (!el || el.closest('.lil-gui') || (el as HTMLButtonElement).disabled) return null;
   return el;
 }
+
+/** Level of the parent's voice (dB, ui bus). */
+const VOICE_DB = -10;
 
 const rand = (spread: number): number => (Math.random() * 2 - 1) * spread;
 
@@ -79,10 +66,13 @@ interface Voice {
 }
 
 export class GameAudio {
-  readonly settings: AudioSettings = loadSettings();
+  /** Bus levels and mute (shared with the settings screen). */
+  readonly levels: AudioLevels;
+  readonly settings: AudioSettings;
   private readonly game: Game;
   private readonly listener: CameraListener;
   private readonly uiLayer: HTMLElement | null;
+  private readonly playerId: string;
   private readonly limiter = new VoiceLimiter();
   private readonly howls = new Map<string, Howl>();
   private readonly lastVariant = new Map<SoundId, number>();
@@ -97,6 +87,30 @@ export class GameAudio {
   private hum: Voice | null = null;
   private humGain = 0;
   private heldTarget: number | undefined;
+  private rumble: Voice | null = null;
+  private rumbleGain = 0;
+  /** Station hum rate (eased: spins down without power, back up on recovery). */
+  private humRate = 1;
+  private shownHumRate = 1;
+  /** Effects + ambience bus input -> low-pass (breach muffle) -> Howler master (Web Audio only). */
+  private fxIn: GainNode | null = null;
+  private muffle: BiquadFilterNode | null = null;
+  private muffleK = 0;
+  private readonly routed = new WeakMap<AudioNode, BusId>();
+  private readonly roar = new NoiseLoop('noise', 'lowpass', 0.9);
+  private readonly crackle = new NoiseLoop('crackle', 'bandpass', 0.6);
+  /** Polled a few times a second: venting breaches and burning generators (positions, strength). */
+  private stationT = 0;
+  private breachList: { x: number; z: number; pressure: number }[] = [];
+  private fires: { x: number; z: number }[] = [];
+  /** Last progress per test (tick sound only when it goes up). */
+  private testProgress = new Map<string, number>();
+  /** Surge uid -> generator position (the ended event has none). */
+  private readonly surgeAt = new Map<number, { x: number; z: number }>();
+  /** Seconds to the next surge crackle (warned / tripped generator). */
+  private surgeCrackleT = 0;
+  /** Cues waiting for performance.now() >= at (echo pings). */
+  private readonly delayed: { at: number; cue: SoundCue }[] = [];
 
   private lastTick = -1;
   private siteProgress = new Map<number, number>();
@@ -108,8 +122,12 @@ export class GameAudio {
   private readonly panelVisible = new Map<Element, boolean>();
   private hoverEl: Element | null = null;
 
-  constructor(game: Game, camera: THREE.PerspectiveCamera, uiLayer: HTMLElement | null = null) {
+  constructor(game: Game, camera: THREE.PerspectiveCamera, uiLayer: HTMLElement | null = null, levels = new AudioLevels(), playerId = 'local') {
     this.game = game;
+    this.playerId = playerId;
+    this.levels = levels;
+    this.settings = levels.settings;
+    this.offs.push(levels.onChange(() => this.applyVolumes()));
     this.listener = new CameraListener(camera);
     this.uiLayer = uiLayer;
     this.pendingOrders = game.drones.pendingOrders;
@@ -118,48 +136,28 @@ export class GameAudio {
     for (const id of Object.keys(SOUNDS) as SoundId[]) for (const f of soundDef(id).files) this.howlFor(f, !!soundDef(id).loop);
     this.applyVolumes();
     this.subscribe();
+    this.subscribeStory();
     this.bindDom();
   }
 
   // ------------------------------------------------------------------ settings
 
   busGain(bus: BusId): number {
-    return sliderToGain(this.settings[bus]);
-  }
-
-  setMuted(muted: boolean): void {
-    this.settings.muted = muted;
-    this.applyVolumes();
-    this.save();
-  }
-
-  toggleMute(): void {
-    this.setMuted(!this.settings.muted);
+    return busDbToGain(this.settings[bus]);
   }
 
   /** Re-apply bus levels (after a slider change). Loops pick theirs up next update. */
   applyVolumes(): void {
-    Howler.volume(sliderToGain(this.settings.master));
+    Howler.volume(busDbToGain(this.settings.master));
     Howler.mute(this.settings.muted);
   }
 
   /** Volume sliders + mute in a debug panel folder. */
   addDebugFolder(folder: GUI): void {
-    const changed = (): void => {
-      this.applyVolumes();
-      this.save();
-    };
-    for (const k of ['master', 'sfx', 'ui', 'ambient', 'music'] as const) folder.add(this.settings, k, 0, 1, 0.01).onChange(changed);
-    folder.add(this.settings, 'muted').name('muted (N)').listen().onChange(changed);
-    folder.add({ reset: () => (Object.assign(this.settings, defaultSettings()), changed()) }, 'reset').name('reset levels');
-  }
-
-  private save(): void {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
-    } catch {
-      // ignore
-    }
+    const changed = (): void => this.levels.changed();
+    for (const k of BUS_KEYS) folder.add(this.settings, k, -40, 6, 1).name(`${k} dB`).onChange(changed).listen();
+    folder.add(this.settings, 'muted').name('muted').onChange(changed).listen();
+    folder.add({ reset: () => this.levels.resetLevels() }, 'reset').name('reset levels');
   }
 
   // ------------------------------------------------------------------ playback
@@ -204,11 +202,12 @@ export class GameAudio {
       pan = s.pan;
     }
     const howl = this.pickVariant(cue.sound);
-    const rate = 1 + rand(def.pitchVar ?? 0);
+    const rate = (def.rate ?? 1) * (cue.rate ?? 1) * (1 + rand(def.pitchVar ?? 0));
     const durMs = ((howl.duration() || 0.8) * 1000) / rate;
     if (!this.limiter.request(cue.sound, performance.now(), def, durMs)) return false;
     const vol = Math.min(1, this.busGain(def.bus) * dbToGain(def.db + (cue.db ?? 0) + rand(def.dbVar ?? 0)) * gain);
     const id = howl.play();
+    this.route(howl, id, def.bus);
     howl.volume(vol, id);
     if (rate !== 1) howl.rate(rate, id);
     if (pan !== 0) howl.stereo(pan, id);
@@ -222,6 +221,97 @@ export class GameAudio {
     return true;
   }
 
+  /** The effects bus graph (fxIn -> muffle -> master), built once Web Audio is running. */
+  private ensureBus(): GainNode | null {
+    if (this.fxIn) return this.fxIn;
+    const ctx = Howler.ctx;
+    if (!ctx || !Howler.masterGain || !Howler.usingWebAudio) return null;
+    this.fxIn = ctx.createGain();
+    this.muffle = ctx.createBiquadFilter();
+    this.muffle.type = 'lowpass';
+    this.muffle.frequency.value = muffleCutoff(0);
+    this.muffle.Q.value = 0.9;
+    this.fxIn.connect(this.muffle).connect(Howler.masterGain);
+    return this.fxIn;
+  }
+
+  /**
+   * Send an effects / ambience voice through the muffle; UI and music go straight to the master.
+   * Howler keeps one gain node per pooled voice (`_node`, internal API): reconnect it when the bus
+   * it feeds changes (a sound file can be shared between buses).
+   */
+  private route(howl: Howl, id: number, bus: BusId): void {
+    const fx = this.ensureBus();
+    if (!fx) return;
+    const node = (howl as unknown as { _soundById(id: number): { _node?: unknown } | null })._soundById(id)?._node;
+    if (!(node instanceof AudioNode)) return;
+    const want: BusId = bus === 'sfx' || bus === 'ambient' ? 'sfx' : 'ui';
+    if ((this.routed.get(node) ?? 'ui') === want) return;
+    node.disconnect();
+    node.connect(want === 'sfx' ? fx : Howler.masterGain);
+    this.routed.set(node, want);
+  }
+
+  /**
+   * A synthesised noise shot on the effects bus (positional at x/z if given). `dry` skips the
+   * breach muffle (sounds of the breach itself).
+   */
+  private playShot(id: NoiseShotId, x?: number, z?: number, db = 0, dry = false): void {
+    if (!this.unlocked || this.settings.muted || this.paused) return;
+    const ctx = Howler.ctx;
+    const dest = dry ? Howler.masterGain : this.ensureBus();
+    if (!ctx || !dest) return;
+    let gain = 1;
+    let pan = 0;
+    if (x !== undefined && z !== undefined && Number.isFinite(x) && Number.isFinite(z)) {
+      const l = this.listener.locate(x, z);
+      const s = spatialize(l.dist, l.viewRadius, l.ndcX);
+      gain = Math.max(s.gain, 0.25);
+      pan = s.pan;
+    }
+    if (!this.limiter.request(`shot:${id}`, performance.now(), { cooldownMs: 120, maxVoices: 3 }, NOISE_SHOTS[id].dur * 1000)) return;
+    playNoise(ctx, dest, { ...NOISE_SHOTS[id], pan }, this.busGain('sfx') * dbToGain(db) * gain);
+  }
+
+  /** A synthesised tone sweep on the effects bus (positional at x/z if given; never quieter than `minGain`). */
+  private playTone(id: ToneShotId, x?: number, z?: number, db = 0, minGain = 0.4): void {
+    if (!this.unlocked || this.settings.muted || this.paused) return;
+    const ctx = Howler.ctx;
+    const dest = this.ensureBus();
+    if (!ctx || !dest) return;
+    let gain = 1;
+    let pan = 0;
+    if (x !== undefined && z !== undefined && Number.isFinite(x) && Number.isFinite(z)) {
+      const l = this.listener.locate(x, z);
+      const s = spatialize(l.dist, l.viewRadius, l.ndcX);
+      gain = Math.max(s.gain, minGain);
+      pan = s.pan;
+    }
+    if (!this.limiter.request(`tone:${id}`, performance.now(), { cooldownMs: 400, maxVoices: 1 }, TONE_SHOTS[id].dur * 1000)) return;
+    playTone(ctx, dest, { ...TONE_SHOTS[id], pan }, this.busGain('sfx') * dbToGain(db) * gain);
+  }
+
+  /**
+   * Surge crackles (T112): faster as the warned generator nears its trip, now and then while it
+   * is out. Polled on a timer (the storyteller list is only read when it fires).
+   */
+  private updateSurgeCrackle(dt: number): void {
+    this.surgeCrackleT -= dt;
+    if (this.surgeCrackleT > 0 || this.paused) return;
+    this.surgeCrackleT = 0.5;
+    const g = this.game;
+    for (const inst of g.storyteller.running('power_surge')) {
+      const x = Number(inst.data.x);
+      const z = Number(inst.data.z);
+      if (inst.phase === 'warning') {
+        const left = Math.max(0, (inst.startTick - g.sim.tick) / SIM_HZ);
+        this.play({ sound: 'surgeCrackle', x, z, db: -3 * Math.min(1, left / 3) });
+        this.surgeCrackleT = 0.18 + Math.min(0.6, left * 0.15) + Math.random() * 0.15;
+      } else if (Math.random() < 0.3) this.play({ sound: 'surgeCrackle', x, z, db: -6, rate: 0.85 });
+      return;
+    }
+  }
+
   // ------------------------------------------------------------------ sim events
 
   private subscribe(): void {
@@ -229,11 +319,73 @@ export class GameAudio {
     for (const type of Object.keys(EVENT_CUES) as (keyof SimEventMap)[]) {
       this.offs.push(
         ev.on(type, (p: unknown) => {
+          // Another player's refused command is not ours to hear.
+          if (type === 'command.rejected' && (p as SimEventMap['command.rejected']).playerId !== this.playerId) return;
           const cue = cueFor(type, p as never);
           if (cue) this.play(cue);
         }),
       );
     }
+    const g = this.game;
+    this.offs.push(
+      ev.on('drone.ejected', (e) => this.playShot('whoosh', e.x, e.z, 0, true)),
+      ev.on('pile.ejected', (e) => this.playShot('whoosh', e.x, e.z, -4, true)),
+      ev.on('ejecta.lost', () => this.playShot('fizzle')),
+      ev.on('cargo.recovered', () => this.play({ sound: 'cargoRecovered', x: g.coreX, z: g.coreZ })),
+      ev.on('airlock.cycle', (e) => {
+        this.playShot('hiss', e.x, e.z, -2);
+        const at = performance.now() + Math.max(0.3, e.seconds - 0.15) * 1000;
+        this.delayed.push({ at, cue: { sound: 'airlockClunk', x: e.x, z: e.z } });
+      }),
+      ev.on('generator.fireOut', (e) => this.playShot('douse', e.x, e.z)),
+      ev.on('atmo.breach', () => (this.stationT = 0)),
+      ev.on('atmo.sealed', () => (this.stationT = 0)),
+      ev.on('generator.fire', () => (this.stationT = 0)),
+    );
+  }
+
+  /** Story feedback that needs state across events (see EVENT_CUES for the plain ones). */
+  private subscribeStory(): void {
+    const ev = this.game.sim.events;
+    const a = this.game.parent.active();
+    if (a) this.testProgress.set(a.id, a.progress);
+    this.offs.push(
+      ev.on('parent.testStarted', (e) => void this.testProgress.set(e.test, e.progress)),
+      ev.on('parent.testProgress', (e) => {
+        const prev = this.testProgress.get(e.test) ?? 0;
+        this.testProgress.set(e.test, e.progress);
+        // The pass has its own sound.
+        if (e.progress > prev && e.progress < e.target) this.play({ sound: 'testTick', rate: 1 + 0.4 * (e.progress / Math.max(1, e.target)) });
+      }),
+      ev.on('parent.says', (e) => this.speak(e.text, e.mood ?? 'dry')),
+      ev.on('salvage.jackpot', () => {
+        [1, 1.26, 1.5].forEach((rate, i) => this.delayed.push({ at: performance.now() + 260 + i * 110, cue: { sound: 'jackpotChime', rate } }));
+      }),
+      ev.on('derelict.announced', () => this.delayed.push({ at: performance.now() + 650, cue: { sound: 'derelictPing', db: -7, rate: 0.98 } })),
+      ev.on('power.surgeWarning', (e) => void this.surgeAt.set(e.uid, { x: e.x, z: e.z })),
+      ev.on('power.surge', (e) => {
+        this.surgeAt.set(e.uid, { x: e.x, z: e.z });
+        // The zap sample is EVENT_CUES; under it an electric crack and the power-down whine.
+        this.playShot('zap', e.x, e.z, -2);
+        this.playTone('powerDown', e.x, e.z, -3);
+      }),
+      ev.on('power.surgeEnded', (e) => {
+        const p = this.surgeAt.get(e.uid);
+        this.surgeAt.delete(e.uid);
+        if (!e.restored) return;
+        this.play(p ? { sound: 'surgeRestored', x: p.x, z: p.z } : { sound: 'surgeRestored' });
+        this.playTone('powerUp', p?.x, p?.z, -4);
+      }),
+    );
+  }
+
+  /** The parent's line: a synthesised murmur on the ui bus, timed to the typed text. */
+  private speak(text: string, mood: NonNullable<SimEventMap['parent.says']['mood']>): void {
+    if (!this.unlocked || this.settings.muted) return;
+    const ctx = Howler.ctx;
+    if (!ctx || !Howler.masterGain) return;
+    const gain = this.busGain('ui') * dbToGain(VOICE_DB);
+    playVoice(ctx, Howler.masterGain, voicePattern(text, mood, VOICE_TIMING.charsPerSec), mood, gain);
   }
 
   // ------------------------------------------------------------------ DOM: unlock, mute key, UI hover/click
@@ -244,13 +396,6 @@ export class GameAudio {
       this.unlocked = true;
       void Howler.ctx?.resume?.();
     };
-    const onKey = (e: KeyboardEvent): void => {
-      unlock();
-      if (e.code !== 'KeyN' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
-      this.toggleMute();
-    };
     const onOver = (e: PointerEvent): void => {
       const el = button(e.target);
       if (el && el !== this.hoverEl) this.play({ sound: 'uiHover' });
@@ -259,13 +404,15 @@ export class GameAudio {
     const onClick = (e: MouseEvent): void => {
       if (button(e.target)) this.play({ sound: 'uiClick' });
     };
+    // Started from a menu click: the page may already play.
+    if (navigator.userActivation?.hasBeenActive) unlock();
     window.addEventListener('pointerdown', unlock, { capture: true });
-    window.addEventListener('keydown', onKey, { capture: true });
+    window.addEventListener('keydown', unlock, { capture: true });
     document.addEventListener('pointerover', onOver, { capture: true });
     document.addEventListener('click', onClick, { capture: true });
     this.offs.push(() => {
       window.removeEventListener('pointerdown', unlock, { capture: true });
-      window.removeEventListener('keydown', onKey, { capture: true });
+      window.removeEventListener('keydown', unlock, { capture: true });
       document.removeEventListener('pointerover', onOver, { capture: true });
       document.removeEventListener('click', onClick, { capture: true });
     });
@@ -281,8 +428,19 @@ export class GameAudio {
     if (paused && !this.paused) this.stopWorld();
     this.paused = paused;
 
+    this.updateStation(dt);
     this.updateAmbient(dt);
     this.updateHum(dt);
+    this.updateRumble(dt);
+    this.updateSurgeCrackle(dt);
+    if (this.delayed.length > 0) {
+      const now = performance.now();
+      for (let i = this.delayed.length - 1; i >= 0; i--) {
+        if (this.delayed[i]!.at > now) continue;
+        this.play(this.delayed[i]!.cue);
+        this.delayed.splice(i, 1);
+      }
+    }
     if (input) this.updateInput(input);
     this.updatePanels();
 
@@ -311,21 +469,92 @@ export class GameAudio {
     this.limiter.clear((id) => soundDef(id as SoundId).bus === 'sfx');
   }
 
+  /** The Core's network: makes or stores power, and whether it is shedding load. */
+  private corePower(): { powered: boolean; brownout: boolean } {
+    const g = this.game;
+    const net = g.power.networkOf(g.coreEid);
+    const powered = !!net && g.power.status(g.coreEid) === 'powered' && (net.generation > 0 || net.batteryCharge > 0);
+    return { powered, brownout: !!net?.brownout };
+  }
+
+  /**
+   * Station hum: fades in over ~2 s on first start, dips while paused, follows the Core's power
+   * (sags in a brownout, spins down and out without power, spins back up when it returns).
+   */
   private updateAmbient(dt: number): void {
     if (!this.unlocked) return;
     const def = soundDef('stationHum');
     const howl = this.howlFor(def.files[0]!, true);
-    if (!this.ambient) this.ambient = { howl, id: howl.play() };
-    // Fade in over ~2 s on first start; dip a little while paused.
-    const target = this.busGain('ambient') * dbToGain(def.db + (this.paused ? -4 : 0));
-    this.ambientGain += (target - this.ambientGain) * Math.min(1, dt * 1.5);
+    if (!this.ambient) {
+      this.ambient = { howl, id: howl.play() };
+      this.route(howl, this.ambient.id, 'ambient');
+    }
+    const p = this.corePower();
+    const hum = humForPower(p.powered, p.brownout);
+    const target = hum.db === -Infinity ? 0 : this.busGain('ambient') * dbToGain(def.db + hum.db + (this.paused ? -4 : 0));
+    // Down slowly (a spin-down), back up a little faster.
+    this.ambientGain += (target - this.ambientGain) * Math.min(1, dt * (target < this.ambientGain ? 0.9 : 1.5));
     howl.volume(this.ambientGain, this.ambient.id);
+    this.humRate += (hum.rate - this.humRate) * Math.min(1, dt * (hum.rate < this.humRate ? 0.8 : 1.4));
+    if (Math.abs(this.humRate - this.shownHumRate) > 0.01) {
+      this.shownHumRate = this.humRate;
+      howl.rate(this.humRate, this.ambient.id);
+    }
+  }
+
+  /**
+   * Breach roar + muffle and the fire crackle. Breaches and burning generators are polled a few
+   * times a second (so a loaded game sounds right); levels glide every frame.
+   */
+  private updateStation(dt: number): void {
+    const g = this.game;
+    this.stationT -= dt;
+    if (this.stationT <= 0) {
+      this.stationT = 0.25;
+      this.breachList = g.breach.breaches().map((b) => ({ x: b.x, z: b.z, pressure: b.pressure }));
+      this.fires = [];
+      for (const eid of g.production.machines()) {
+        const st = g.production.state(eid);
+        if (st?.kind !== 'generator' || st.fireUntil < 0) continue;
+        const fp = g.station.grid.getBuilding(eid);
+        if (fp) this.fires.push({ x: g.station.tileCenterX(fp.x) + (fp.w - 1) / 2, z: g.station.tileCenterZ(fp.y) + (fp.h - 1) / 2 });
+      }
+    }
+    const ctx = Howler.ctx;
+    const fx = this.ensureBus();
+    const live = this.unlocked && !this.paused && !this.settings.muted;
+    // Muffle: closes while any room vents, opens again once they are sealed.
+    const breached = this.breachList.length > 0 && live;
+    this.muffleK += ((breached ? 0.8 : 0) - this.muffleK) * Math.min(1, dt * (breached ? 1.6 : 0.9));
+    if (ctx && this.muffle) this.muffle.frequency.setTargetAtTime(muffleCutoff(this.muffleK), ctx.currentTime, 0.05);
+    if (!ctx || !fx) return;
+    // Roar: as loud as the strongest vent nearby (pressure still in the room), low and rushing.
+    let roar = 0;
+    for (const b of this.breachList) {
+      const l = this.listener.locate(b.x, b.z);
+      const sp = Math.max(0.3, spatialize(l.dist, l.viewRadius, l.ndcX).gain);
+      roar = Math.max(roar, sp * Math.min(1, b.pressure * 1.4));
+    }
+    const roarGain = live ? this.busGain('sfx') * dbToGain(-4) * roar : 0;
+    if (roarGain > 0.001 || this.roar.playing) {
+      if (roarGain > 0.001) this.roar.set(ctx, Howler.masterGain, roarGain, 260 + 900 * roar, 0.4);
+      else this.roar.stop(ctx, 1.2);
+    }
+    // Fire crackle on the effects bus.
+    let fire = 0;
+    for (const f of this.fires) {
+      const l = this.listener.locate(f.x, f.z);
+      fire = Math.max(fire, spatialize(l.dist, l.viewRadius, l.ndcX).gain);
+    }
+    const fireGain = live ? this.busGain('sfx') * dbToGain(-2) * fire : 0;
+    if (fireGain > 0.001) this.crackle.set(ctx, fx, fireGain, 2400, 0.3);
+    else if (this.crackle.playing) this.crackle.stop(ctx, 0.8);
   }
 
   /** Tractor hum: loops while the Core beam holds a piece; pitch and level rise with the pull ramp. */
   private updateHum(dt: number): void {
     const g = this.game;
-    const tid = g.coreEmitter()?.targets[0];
+    const tid = g.beamOf(this.playerId)?.targets[0];
     const lock = tid !== undefined ? g.salvage.tractor.locks.get(tid) : undefined;
     const holding = !!lock && !this.paused && this.unlocked;
     if (holding && tid !== this.heldTarget) this.play({ sound: 'beamGrab' });
@@ -344,7 +573,10 @@ export class GameAudio {
     }
     this.humGain += (target - this.humGain) * Math.min(1, dt * (target > this.humGain ? 10 : 6));
     if (this.humGain > 0.002) {
-      if (!this.hum) this.hum = { howl, id: howl.play() };
+      if (!this.hum) {
+        this.hum = { howl, id: howl.play() };
+        this.route(howl, this.hum.id, 'sfx');
+      }
       howl.volume(this.humGain, this.hum.id);
       if (holding) howl.rate(rate, this.hum.id);
     } else if (this.hum) {
@@ -353,7 +585,29 @@ export class GameAudio {
     }
   }
 
+  /** Low rumble while a debris storm is active, louder with its intensity; silent when paused. */
+  private updateRumble(dt: number): void {
+    const storm = this.game.storyteller.running('debris_storm').find((i) => i.phase === 'active');
+    const def = soundDef('stormRumble');
+    const howl = this.howlFor(def.files[0]!, true);
+    const target = storm && !this.paused && this.unlocked ? this.busGain('sfx') * dbToGain(def.db + 3 * Math.min(1, storm.intensity - 1)) : 0;
+    // Swells in over ~2 s, dies away over ~3 s.
+    this.rumbleGain += (target - this.rumbleGain) * Math.min(1, dt * (target > this.rumbleGain ? 0.6 : 0.4));
+    if (this.rumbleGain > 0.002) {
+      if (!this.rumble) {
+        this.rumble = { howl, id: howl.play() };
+        this.route(howl, this.rumble.id, 'sfx');
+        howl.rate(def.rate ?? 1, this.rumble.id);
+      }
+      howl.volume(this.rumbleGain, this.rumble.id);
+    } else if (this.rumble) {
+      howl.stop(this.rumble.id);
+      this.rumble = null;
+    }
+  }
+
   private updateInput(input: ActionState): void {
+    if (input.pressed('mute')) this.levels.toggleMute();
     if (TOOL_ACTIONS.some((a) => input.pressed(a))) {
       this.play({ sound: 'overlayToggle' });
       this.toolAt = performance.now();
@@ -413,6 +667,8 @@ export class GameAudio {
 
   dispose(): void {
     for (const off of this.offs) off();
+    this.roar.stop(Howler.ctx ?? null, 0);
+    this.crackle.stop(Howler.ctx ?? null, 0);
     for (const h of this.howls.values()) h.unload();
     this.howls.clear();
   }

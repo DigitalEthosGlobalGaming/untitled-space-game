@@ -2,23 +2,29 @@
  * What the cursor points at (picking) and how to describe it: shared by the hover panel and
  * the click menus. Read-only over sim state.
  */
+import type { BuildingDef } from '../../content/types';
 import type { Game } from '../../game/game';
 import { Site } from '../../sim/construction/construction';
 import { Drone, type DroneTask } from '../../sim/drones/drone';
 import { Battery, Building, Position } from '../../sim/ecs/components';
 import { exists, hasComponent, store } from '../../sim/ecs/world';
-import { NO_BUILDING } from '../../sim/grid/tileGrid';
-import { capOf, count, getBox, itemIds, STORAGE_FILTER_NONE, total, type ItemBox } from '../../sim/inventory/inventory';
+import { NO_BUILDING, TileKind } from '../../sim/grid/tileGrid';
+import { capOf, count, getBox, itemIds, total, type BoxKind, type ItemBox } from '../../sim/inventory/inventory';
 import { pileAt } from '../../sim/logistics/piles';
-import { usesPower } from '../../sim/power/powerGrid';
+import { POWER_PRIORITY_LABELS, usesPower } from '../../sim/power/powerGrid';
+import type { MachineInfo } from '../../sim/production/production';
 import { SHORT_NAMES } from './dom';
+import { sourceRateRow } from '../stats/statModel';
+import { MACHINE_STATUS, statusLabel } from './machineModel';
 
 export type Pick =
   | { kind: 'core'; eid: number }
   | { kind: 'building'; eid: number }
   | { kind: 'site'; eid: number }
   | { kind: 'pile'; eid: number }
-  | { kind: 'drone'; eid: number };
+  | { kind: 'drone'; eid: number }
+  /** A bare platform tile (T111); `eid` is the tile index, not an entity. */
+  | { kind: 'platform'; eid: number };
 
 /** Drone within this many tiles of the cursor wins over what's on the tile. */
 const DRONE_PICK = 0.45;
@@ -46,10 +52,15 @@ export function pickAt(game: Game, x: number, z: number, dronePoses: ReadonlyMap
   if (site >= 0) return { kind: 'site', eid: site };
   const pile = pileAt(game.sim, i);
   if (pile >= 0) return { kind: 'pile', eid: pile };
+  if (grid.kinds[i] === TileKind.Floor) return { kind: 'platform', eid: i };
   return null;
 }
 
 export function pickValid(game: Game, p: Pick | null): boolean {
+  if (p?.kind === 'platform') {
+    const g = game.station.grid;
+    return p.eid >= 0 && p.eid < g.size && g.kinds[p.eid] === TileKind.Floor && g.buildingAt[p.eid] === NO_BUILDING;
+  }
   if (!p || !exists(game.sim.world, p.eid)) return false;
   const w = game.sim.world;
   if (p.kind === 'site') return hasComponent(w, p.eid, Site);
@@ -75,13 +86,15 @@ export function pickTitle(game: Game, p: Pick): string {
       return 'ITEM PILE';
     case 'drone':
       return `DRONE ${p.eid}`;
+    case 'platform':
+      return 'PLATFORM';
   }
 }
 
 /** Base-tier items: always listed in stores (even at 0). Anything else only when held or needed. */
 export const BASE_ITEMS = ['scrap_plate', 'gear', 'wire', 'circuit', 'data_core'];
 
-export type StatusIconKind = 'powered' | 'unpowered' | 'charging' | 'waiting' | 'building' | 'marked' | 'collecting' | 'idle' | 'ok' | 'battery' | 'paused';
+export type StatusIconKind = 'powered' | 'unpowered' | 'charging' | 'waiting' | 'building' | 'marked' | 'collecting' | 'idle' | 'ok' | 'battery' | 'paused' | 'fire' | 'air';
 export type Tone = 'good' | 'bad' | 'warn' | 'info';
 
 /** The one-icon status shown in the hover label. `item` shows an item icon instead. */
@@ -93,7 +106,8 @@ export interface PickStatus {
 
 export type DetailRow =
   | { kind: 'text'; label: string; value: string; tone?: Tone }
-  | { kind: 'item'; item: string; count: number; cap?: number };
+  /** `box`: the building box the stack sits in, when the player may discard it ('inventory.discard'). */
+  | { kind: 'item'; item: string; count: number; cap?: number; box?: BoxKind };
 
 export interface DetailSection {
   title: string;
@@ -106,8 +120,33 @@ const POWER_TEXT: Record<string, [string, Tone]> = {
   disconnected: ['no power: out of range', 'bad'],
 };
 
+/**
+ * Buildings that draw power and so can be shed in a brownout: they get the power priority
+ * control (T99). Generators and batteries draw nothing.
+ */
+export function isPowerConsumer(def: BuildingDef): boolean {
+  return def.powerUse > 0 || def.tags.includes('charger') || def.behaviours.includes('tractor_beam');
+}
+
+/**
+ * Why a building has no power, as panel text: a surge-tripped generator, shed by a brownout
+ * (with its priority), or the plain status. null when there is nothing to say.
+ */
+export function powerText(game: Game, eid: number, def: BuildingDef): [string, Tone] | null {
+  if (game.power.isOutage(eid)) return ['offline: power surge', 'bad'];
+  const st = game.power.status(eid);
+  if (st === 'unpowered' && game.power.networkOf(eid)?.brownout && isPowerConsumer(def))
+    return [`shed: brownout (${POWER_PRIORITY_LABELS[game.power.priority(eid)]} priority)`, 'bad'];
+  return POWER_TEXT[st] ?? null;
+}
+
 function buildingDefOf(game: Game, eid: number) {
   return game.sim.registry.buildings.at(store(game.sim.world, Building).def[eid]!);
+}
+
+/** Power figure for the panel: whole watts, one decimal below 10 (base draws are fractional). */
+function watts(w: number): string {
+  return w >= 10 ? Math.round(w).toLocaleString('en-US') : String(Math.round(w * 10) / 10);
 }
 
 function batteryPct(game: Game, eid: number): number {
@@ -122,13 +161,17 @@ export function pickStatus(game: Game, p: Pick): PickStatus {
   if (p.kind === 'core' || p.kind === 'building') {
     const def = buildingDefOf(game, p.eid);
     if (game.construction.isBuildingMarked(p.eid)) return { icon: 'marked', tone: 'bad', label: 'marked for deconstruction' };
+    const mi = p.kind === 'building' ? game.production.machineInfo(p.eid) : undefined;
+    if (mi?.status === 'onFire') return { icon: 'fire', tone: 'bad', label: `on fire ${Math.ceil(mi.fireSecondsLeft ?? 0)} s` };
     if (def.placement?.requiresOpenSky && game.power.noSky(p.eid, def)) return { icon: 'unpowered', tone: 'bad', label: 'no sky' };
     const st = usesPower(def) ? game.power.status(p.eid) : 'none';
-    if (st === 'unpowered' || st === 'disconnected') return { icon: 'unpowered', tone: 'bad', label: POWER_TEXT[st]![0] };
+    if (usesPower(def) && game.power.isOutage(p.eid)) return { icon: 'unpowered', tone: 'bad', label: 'surge: offline' };
+    if (st === 'unpowered' || st === 'disconnected') return { icon: 'unpowered', tone: 'bad', label: st === 'unpowered' && game.power.networkOf(p.eid)?.brownout ? 'shed: brownout' : POWER_TEXT[st]![0] };
     if (def.tags.includes('charger')) {
       const u = game.drones.chargerUse(p.eid);
       if (u.charging > 0) return { icon: 'charging', tone: 'good', label: `charging ${u.charging}/${u.slots}` };
     }
+    if (mi) return machineStatus(game, mi);
     if (def.behaviours.includes('tractor_beam') && p.kind === 'building')
       return game.collectorPowered(p.eid) ? { icon: 'collecting', tone: 'info', label: 'collecting' } : { icon: 'idle', tone: 'warn', label: 'idle' };
     const storage = getBox(w, p.eid, 'storage');
@@ -142,6 +185,10 @@ export function pickStatus(game: Game, p: Pick): PickStatus {
   }
   if (p.kind === 'site')
     return SITE_SUMMARY[game.drones.siteStatus(p.eid)];
+  if (p.kind === 'platform') {
+    if (game.construction.isTileMarked(p.eid)) return { icon: 'marked', tone: 'bad', label: 'marked for deconstruction' };
+    return { icon: 'ok', tone: 'info', label: game.construction.isStartTile(p.eid) ? 'starting station' : '' };
+  }
   if (p.kind === 'pile') {
     const out = getBox(w, p.eid, 'output');
     const top = out ? itemIds(out.items).sort((a, b) => count(out, b) - count(out, a))[0] : undefined;
@@ -153,6 +200,18 @@ export function pickStatus(game: Game, p: Pick): PickStatus {
   if (pct < 25) return { icon: 'battery', tone: 'bad', label: `battery ${pct}%` };
   if (m?.carry) return { icon: { item: m.carry.item }, tone: 'info', label: `${m.carry.qty}` };
   return m?.task ? { icon: 'building', tone: 'info', label: describeTask(game, m.task) } : { icon: 'idle', tone: 'info', label: 'idle' };
+}
+
+/** Hover summary for a machine (T104-T106): its status; while working, what it makes and how far. */
+function machineStatus(game: Game, mi: MachineInfo): PickStatus {
+  const st = MACHINE_STATUS[mi.status];
+  if (mi.status === 'working') {
+    if (mi.kind === 'generator') return { icon: 'powered', tone: 'good', label: 'running' };
+    const item = mi.kind === 'smelter' || mi.kind === 'recycler' ? mi.current : mi.recipe ? (game.sim.registry.recipes.tryGet(mi.recipe)?.outputs[0]?.item ?? null) : null;
+    return { icon: item ? { item } : 'building', tone: 'good', label: `${Math.round(mi.progress * 100)}%` };
+  }
+  const icon: StatusIconKind = mi.status === 'noAir' ? 'air' : mi.status === 'unpowered' ? 'unpowered' : mi.status === 'off' ? 'idle' : 'waiting';
+  return { icon, tone: st.tone, label: statusLabel(game, mi) };
 }
 
 /** Hover summary per blueprint status (see DroneSystem.siteStatus). */
@@ -170,7 +229,7 @@ function baseOrder(i: string): number {
 }
 
 /** Item rows worth listing: base items always (if `withBase`), others when held (or wanted, for inputs). */
-function itemRows(game: Game, box: ItemBox, withBase: boolean, capOnly = false): DetailRow[] {
+function itemRows(game: Game, box: ItemBox, withBase: boolean, capOnly = false, discard?: BoxKind): DetailRow[] {
   const ids = new Set<string>();
   if (withBase) for (const i of BASE_ITEMS) if (game.sim.registry.items.has(i)) ids.add(i);
   for (const i of itemIds(box.items)) if (count(box, i) > 0) ids.add(i);
@@ -179,7 +238,10 @@ function itemRows(game: Game, box: ItemBox, withBase: boolean, capOnly = false):
     .sort((a, b) => baseOrder(a) - baseOrder(b) || a.localeCompare(b))
     .map((item) => {
       const cap = capOf(box, item);
-      return { kind: 'item', item, count: count(box, item), cap: Number.isFinite(cap) ? cap : undefined };
+      const n = count(box, item);
+      const row: DetailRow = { kind: 'item', item, count: n, cap: Number.isFinite(cap) ? cap : undefined };
+      if (discard && n > 0) row.box = discard;
+      return row;
     });
 }
 
@@ -188,14 +250,6 @@ export function storageHeld(box: ItemBox): string[] {
   return itemIds(box.items)
     .filter((i) => count(box, i) > 0)
     .sort((a, b) => count(box, b) - count(box, a) || a.localeCompare(b));
-}
-
-/** Storage: the filter as shown to the player ('any' when unfiltered, else the item's name). */
-export function storageFilterLabel(game: Game, box: ItemBox): string {
-  const f = box.filter;
-  if (!f) return 'any';
-  if (f === STORAGE_FILTER_NONE) return 'none';
-  return game.sim.registry.items.has(f) ? itemName(game, f) : f;
 }
 
 /** Detailed, sectioned description for the click panel. Read-only. */
@@ -209,13 +263,17 @@ export function pickDetails(game: Game, p: Pick): DetailSection[] {
     if (def.placement?.requiresOpenSky && game.power.noSky(p.eid, def))
       status.push({ kind: 'text', label: 'sky', value: 'walled in: no power until it sees open sky', tone: 'bad' });
     if (usesPower(def)) {
-      const st = game.power.status(p.eid);
-      const pt = POWER_TEXT[st];
+      const pt = powerText(game, p.eid, def);
       if (pt) status.push({ kind: 'text', label: 'power', value: pt[0], tone: pt[1] });
+      // Buildings hold no energy (T91): show this building's draw; only the Core / Batteries store.
+      const draw = game.power.draw(p.eid);
+      if (draw > 0) status.push({ kind: 'text', label: 'draw', value: `${watts(draw)} W` });
+      const cap = game.power.batteryCapacity(p.eid);
+      if (cap > 0) status.push({ kind: 'text', label: 'stored', value: `${watts(game.power.batteryCharge(p.eid))} / ${watts(cap)} W` });
       const net = game.power.networkOf(p.eid);
       if (net) {
-        status.push({ kind: 'text', label: 'grid', value: `${net.demand.toFixed(0)} / ${net.generation.toFixed(0)} W used`, tone: net.brownout ? 'bad' : undefined });
-        if (net.batteryCapacity > 0) status.push({ kind: 'text', label: 'battery', value: `${Math.round((100 * net.batteryCharge) / net.batteryCapacity)}%` });
+        const stored = net.batteryCapacity > 0 ? ` · ${watts(net.batteryCharge)} W stored` : '';
+        status.push({ kind: 'text', label: 'grid', value: `${watts(net.demand)} / ${watts(net.generation)} W used${stored}`, tone: net.brownout ? 'bad' : undefined });
       }
     }
     if (def.tags.includes('charger')) {
@@ -224,36 +282,38 @@ export function pickDetails(game: Game, p: Pick): DetailSection[] {
     }
     if (def.behaviours.includes('tractor_beam') && p.kind === 'building')
       status.push(game.collectorPowered(p.eid) ? { kind: 'text', label: 'beam', value: 'collecting debris', tone: 'good' } : { kind: 'text', label: 'beam', value: 'idle: no power', tone: 'warn' });
+    const rate = sourceRateRow(game, p.eid);
+    if (rate) status.push(rate);
     if (status.length) out.push({ title: 'Status', rows: status });
 
     const output = getBox(w, p.eid, 'output');
     if (output && output.capacity !== undefined && p.kind === 'building') {
       // A collector's hold: a small mixed store, emptied by drones.
       const held = total(output.items);
-      const rows = itemRows(game, output, false);
+      const rows = itemRows(game, output, false, false, 'output');
       rows.unshift({ kind: 'text', label: 'holding', value: `${held}/${output.capacity}`, tone: held >= output.capacity ? 'warn' : undefined });
       if (held >= output.capacity) rows.push({ kind: 'text', label: 'full', value: 'stopped pulling until drones empty it', tone: 'warn' });
       out.push({ title: 'Hold', rows });
-    } else if (output) out.push({ title: p.kind === 'core' ? 'Stores' : 'Output', rows: itemRows(game, output, p.kind === 'core') });
+    } else if (output) out.push({ title: p.kind === 'core' ? 'Stores' : 'Output', rows: itemRows(game, output, p.kind === 'core', false, 'output') });
     const input = getBox(w, p.eid, 'input');
     // The Core's input also carries research deliveries (shown only in the tech tree): list it only
     // for drone orders.
     if (input && (p.kind !== 'core' || game.drones.pendingOrders > 0)) {
-      const rows = itemRows(game, input, false, true);
+      // A building's input can be cleared; the Core's (drone orders) cannot.
+      const rows = itemRows(game, input, false, true, p.kind === 'building' ? 'input' : undefined);
       if (p.kind === 'core' && game.drones.pendingOrders > 0)
         rows.unshift({ kind: 'text', label: 'fabricating', value: `${game.drones.pendingOrders} drone${game.drones.pendingOrders > 1 ? 's' : ''} queued` });
       if (rows.length) out.push({ title: 'Input', rows });
     }
     const storage = getBox(w, p.eid, 'storage');
     if (storage) {
-      // Contents as they are (each held item against capacity), then the filter on its own row:
-      // a crate holding scrap but filtered to circuits shows scrap, not circuits.
+      // Contents as they are (each held item against capacity): a crate holding scrap but filtered
+      // to circuits shows scrap, not circuits. The filter shows on the filter buttons (T88).
       const cap = storage.capacity ?? 0;
       const held = storageHeld(storage);
       const rows: DetailRow[] = held.length
-        ? held.map((item): DetailRow => ({ kind: 'item', item, count: count(storage, item), cap }))
+        ? held.map((item): DetailRow => ({ kind: 'item', item, count: count(storage, item), cap, box: 'storage' }))
         : [{ kind: 'text', label: 'holds', value: `nothing (room for ${cap})` }];
-      rows.push({ kind: 'text', label: 'filter', value: storageFilterLabel(game, storage) });
       out.push({ title: 'Storage', rows });
     }
   } else if (p.kind === 'site') {
@@ -273,6 +333,15 @@ export function pickDetails(game: Game, p: Pick): DetailSection[] {
   } else if (p.kind === 'pile') {
     const box = getBox(w, p.eid, 'output');
     out.push({ title: 'Contents', rows: box ? itemRows(game, box, false) : [] });
+  } else if (p.kind === 'platform') {
+    const c = game.construction;
+    const rows: DetailRow[] = [];
+    if (c.isTileMarked(p.eid)) rows.push({ kind: 'text', label: 'order', value: 'marked for deconstruction', tone: 'bad' });
+    const why = c.platformRemovable(p.eid);
+    if (why) rows.push({ kind: 'text', label: 'permanent', value: why, tone: 'info' });
+    const room = game.station.rooms.roomAt(p.eid);
+    rows.push({ kind: 'text', label: 'air', value: !room || room.exposed ? 'open to space' : 'sealed room' });
+    out.push({ title: 'Status', rows });
   } else {
     const m = store(w, Drone).mind[p.eid];
     const pct = batteryPct(game, p.eid);
@@ -309,6 +378,10 @@ function describeTask(game: Game, t: DroneTask | null): string {
 /** Tile footprint of a pick (for the hover / selection outline), or null for drones. */
 export function pickFootprint(game: Game, p: Pick): { x: number; y: number; w: number; h: number } | null {
   if (p.kind === 'drone') return null;
+  if (p.kind === 'platform') {
+    const g = game.station.grid;
+    return { x: g.xOf(p.eid), y: g.yOf(p.eid), w: 1, h: 1 };
+  }
   if (p.kind === 'site') return game.construction.siteFootprint(p.eid);
   if (p.kind === 'pile') {
     const pos = store(game.sim.world, Position);

@@ -68,6 +68,25 @@ export const BUILDINGS = [
     tags: ['structure', 'hull'],
   }),
   defineBuilding({
+    id: 'airlock',
+    group: 'Structure',
+    model: 'kenney/space-station-kit/models/wall-door.glb',
+    name: 'Airlock',
+    description: 'A cycling hull door: it never opens to both sides at once, so the room keeps its air. Drones wait while it cycles.',
+    tile: 'airlock',
+    buildCost: [
+      { item: 'scrap_plate', qty: 4 },
+      { item: 'steel_plate', qty: 2 },
+      { item: 'gear', qty: 2 },
+      { item: 'circuit', qty: 1 },
+    ],
+    buildTime: 5,
+    tags: ['structure', 'hull', 'airlock'],
+    // cycleTime: seconds a drone waits inside while it cycles. pathCost: extra route cost in tiles
+    // for drone pathing (a nearby door or open route wins over cycling through).
+    stats: { cycleTime: 2, pathCost: 4 },
+  }),
+  defineBuilding({
     id: 'storage_crate',
     group: 'Storage',
     model: 'kenney/space-station-kit/models/container.glb',
@@ -78,6 +97,8 @@ export const BUILDINGS = [
       { item: 'gear', qty: 1 },
     ],
     buildTime: 3,
+    // Small standby draw; unpowered crates still hold their items.
+    powerUse: 0.5,
     tags: ['storage', 'logistics'],
     behaviours: ['storage'],
     stats: { storageCapacity: 10 },
@@ -94,9 +115,33 @@ export const BUILDINGS = [
       { item: 'gear', qty: 3 },
     ],
     buildTime: 6,
+    powerUse: 1,
     tags: ['storage', 'logistics'],
     behaviours: ['storage'],
     stats: { storageCapacity: 50 },
+  }),
+  defineBuilding({
+    id: 'recycler',
+    group: 'Storage',
+    model: 'kenney/space-kit/models/machine_barrel.glb',
+    name: 'Recycler',
+    description: 'Breaks down one chosen item type. Drones bring it from anywhere on the station; some of it comes back as scrap.',
+    buildCost: [
+      { item: 'scrap_plate', qty: 5 },
+      { item: 'gear', qty: 2 },
+      { item: 'wire', qty: 1 },
+    ],
+    buildTime: 4,
+    inputSlots: 1,
+    outputSlots: 1,
+    // Drawn while built; it only works while the network serves it.
+    powerUse: 2,
+    tags: ['recycler', 'machine'],
+    behaviours: ['recycler'],
+    // speed: process seconds per second. processTime: seconds per unit. inputBuffer: units it asks
+    // drones for. scrapChance / scrapQty: chance per unit of yielding scrapQty scrap.
+    // outputCapacity: scrap its output holds before it stops.
+    stats: { speed: 1, processTime: 2, inputBuffer: 4, scrapChance: 0.5, scrapQty: 1, outputCapacity: 10 },
   }),
   defineBuilding({
     id: 'collector',
@@ -112,7 +157,7 @@ export const BUILDINGS = [
     ],
     buildTime: 4,
     // Standby draw while idle; beamPower is added while its beam holds a piece.
-    powerUse: 1,
+    powerUse: 5,
     tags: ['salvage', 'tractor', 'collector'],
     behaviours: ['tractor_beam'],
     stats: { beamSpeed: 2.5, beamRange: 7, beamStrength: 50, beamCapacity: 1, beamAuto: 1, beamPower: 4 },
@@ -129,6 +174,8 @@ export const BUILDINGS = [
       { item: 'circuit', qty: 1 },
     ],
     buildTime: 4,
+    // Standby draw while built; charging adds chargePower (5 W) while a drone charges.
+    powerUse: 1,
     tags: ['power', 'charger'],
     behaviours: ['charger'],
     stats: { chargerSlots: 1, chargeRate: 8, chargePower: 5 },
@@ -159,7 +206,7 @@ export const BUILDINGS = [
     group: 'Production',
     model: 'kenney/space-station-kit/models/computer-system.glb',
     name: 'Fabricator',
-    placeholder: true,
+    description: 'Runs one recipe at a time: drones bring the inputs, it makes advanced components while powered.',
     footprint: { w: 2, h: 2 },
     buildCost: [
       { item: 'scrap_plate', qty: 6 },
@@ -169,17 +216,20 @@ export const BUILDINGS = [
     buildTime: 8,
     inputSlots: 3,
     outputSlots: 1,
-    powerUse: 20,
+    // Drawn while built; it only works while the network serves it.
+    powerUse: 10,
     tags: ['fabricator', 'machine'],
     behaviours: ['crafter'],
-    stats: { speed: 1 },
+    // speed: craft seconds per second. inputBatches: crafts' worth of inputs it asks for.
+    // outputCapacity: items its output holds before it stops (drones haul them away).
+    stats: { speed: 1, inputBatches: 2, outputCapacity: 10 },
   }),
   defineBuilding({
     id: 'smelter',
     group: 'Production',
     model: 'kenney/space-kit/models/machine_barrelLarge.glb',
     name: 'Smelter',
-    placeholder: true,
+    description: 'Melts salvaged parts down into raw materials, each by its own chances. Drones bring the input and haul the output.',
     footprint: { w: 2, h: 2 },
     buildCost: [
       { item: 'scrap_plate', qty: 10 },
@@ -188,11 +238,15 @@ export const BUILDINGS = [
     buildTime: 10,
     inputSlots: 1,
     outputSlots: 3,
-    powerUse: 40,
-    o2Use: 0.1,
+    // Drawn while built; it only works while the network serves it.
+    powerUse: 12,
+    // Room O2 burned per second while smelting.
+    o2Use: 0.05,
     tags: ['smelter', 'machine'],
     behaviours: ['smelter'],
-    stats: { speed: 1 },
+    // speed: smelt seconds per second. inputBuffer: units it asks drones for.
+    // outputCapacity: items its output holds before it stops.
+    stats: { speed: 1, inputBuffer: 6, outputCapacity: 12 },
   }),
   defineBuilding({
     id: 'power_node',
@@ -204,6 +258,8 @@ export const BUILDINGS = [
       { item: 'wire', qty: 3 },
     ],
     buildTime: 2,
+    // Standby draw; a node that can't be served still links its network (it just shows no power).
+    powerUse: 0.5,
     powerRadius: 6,
     tags: ['power'],
     behaviours: ['power_node'],
@@ -240,6 +296,60 @@ export const BUILDINGS = [
     powerStorage: 5000,
     tags: ['power', 'storage_power'],
     behaviours: ['power_storage'],
+  }),
+  defineBuilding({
+    id: 'solar_panel_mk2',
+    group: 'Power',
+    model: 'kenney/space-kit/models/platform_large.glb',
+    name: 'Improved Solar Panel',
+    description: 'Fabricated cells on an alloy frame: more than twice the output of a salvaged panel.',
+    footprint: { w: 2, h: 2 },
+    buildCost: [
+      { item: 'solar_cell', qty: 4 },
+      { item: 'alloy_frame', qty: 1 },
+      { item: 'wire', qty: 4 },
+    ],
+    buildTime: 8,
+    powerSupply: 40,
+    placement: { requiresOpenSky: true },
+    tags: ['power', 'generator', 'solar'],
+    behaviours: ['power_producer'],
+  }),
+  defineBuilding({
+    id: 'combustion_generator',
+    group: 'Power',
+    model: 'kenney/space-kit/models/machine_generator.glb',
+    name: 'Combustion Generator',
+    description: 'Burns fuel for strong power. Needs air in its room and uses it up; run hard or starved of air, it can catch fire.',
+    footprint: { w: 2, h: 2 },
+    buildCost: [
+      { item: 'scrap_plate', qty: 6 },
+      { item: 'steel_plate', qty: 4 },
+      { item: 'copper_coil', qty: 2 },
+      { item: 'gear', qty: 4 },
+    ],
+    buildTime: 10,
+    // Output while burning; 0 without fuel, air, or while on fire.
+    powerSupply: 60,
+    // Room O2 burned per second at full load.
+    o2Use: 0.04,
+    tags: ['power', 'generator', 'combustion'],
+    behaviours: ['combustion_generator'],
+    // fuelBuffer: fuel units it asks drones for. idleBurn: burn rate floor at no load (fraction of full).
+    // minO2: room O2 pressure it needs to run; lowO2: below this it runs rough (fire risk).
+    // overloadLoad: generator load (0..1) counted as overloaded (fire risk).
+    // fireChancePerMin: chance per minute of catching fire while at risk. fireSeconds: how long a
+    // fire burns (no output, fuel lost). fireO2Use: room O2 a fire burns per second.
+    stats: {
+      fuelBuffer: 4,
+      idleBurn: 0.15,
+      minO2: 0.05,
+      lowO2: 0.12,
+      overloadLoad: 0.95,
+      fireChancePerMin: 0.08,
+      fireSeconds: 30,
+      fireO2Use: 0.2,
+    },
   }),
   defineBuilding({
     id: 'o2_generator',

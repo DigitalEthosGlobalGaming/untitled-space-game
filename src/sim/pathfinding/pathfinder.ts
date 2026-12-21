@@ -20,6 +20,8 @@ export interface PathfinderOptions {
   invalidateMargin?: number;
   /** Max cached flow fields. Default 16. */
   maxFlowFields?: number;
+  /** Extra A* cost (orthogonal steps) for entering an airlock tile. Default 0. */
+  airlockCost?: number;
 }
 
 interface CacheEntry {
@@ -54,6 +56,7 @@ export class Pathfinder {
     this.grid = grid;
     this.walk = new WalkabilityCache(grid);
     this.astar = new AStar(grid.width, grid.height);
+    this.astar.airlockCost = Math.max(0, opts.airlockCost ?? 0);
     this.maxEntries = opts.maxCacheEntries ?? 4096;
     this.margin = opts.invalidateMargin ?? 2;
     this.maxFlowFields = opts.maxFlowFields ?? 16;

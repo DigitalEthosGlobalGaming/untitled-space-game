@@ -10,12 +10,15 @@
  * floods share a tile and they are within link range; a building is reached when the flood
  * covers one of its tiles. Floods are cached per node and redone only when the terrain changes.
  * Without terrain, reach is plain distance (no blocking). Per tick each network balances generators, batteries and
- * consumers; on a shortfall consumers are shed lowest priority first (ties: the
- * higher building id is shed first). Satisfaction is on/off (0 or 1).
+ * consumers; consumers are served highest priority first (ties: lower building id first) and a
+ * consumer whose whole demand doesn't fit in what is left is shed, while smaller ones after it can
+ * still be served. Satisfaction is on/off (0 or 1): buildings hold no energy of their own, only
+ * battery-type buildings (the Core, Batteries) store it for their network.
  *
  * Units: W for rates, J for battery energy, tiles for distances. Positions are
  * tile coordinates; nodes sit at the centre of their tile.
  */
+import { hypot } from '../../core/dmath';
 
 export interface PowerNodeDef {
   id: number;
@@ -239,6 +242,10 @@ export class PowerSystem {
   getBatteryCharge(id: number): number {
     return this.buildings.get(id)?.battery?.charge ?? 0;
   }
+  /** Stored-energy capacity of a battery-type building (J), 0 for others. */
+  getBatteryCapacity(id: number): number {
+    return this.buildings.get(id)?.battery?.capacity ?? 0;
+  }
   /** Network id of a building or node (-1 if unconnected). Rebuilds topology if needed. */
   getBuildingNetwork(id: number): number {
     this.ensureTopology();
@@ -348,7 +355,8 @@ export class PowerSystem {
     let battOut = 0;
     for (const b of net.batteries) if (b.enabled) battOut += Math.min(b.battery!.maxRate, b.battery!.charge / dt);
 
-    // Serve consumers in priority order; once one doesn't fit, shed the rest.
+    // Serve consumers in priority order; a consumer that doesn't fit is shed (smaller ones after
+    // it may still fit, so one big load can't black out the whole network).
     const available = gen + battOut;
     let demand = 0;
     let served = 0;
@@ -364,7 +372,7 @@ export class PowerSystem {
         continue;
       }
       demand += d;
-      if (!shedding && served + d <= available + 1e-9) {
+      if (served + d <= available + 1e-9) {
         served += d;
         c.satisfaction = 1;
       } else {
@@ -687,5 +695,5 @@ function sortedHas(a: Int32Array, v: number): boolean {
 function rectDist(px: number, py: number, x: number, y: number, w: number, h: number): number {
   const dx = px < x ? x - px : px > x + w ? px - (x + w) : 0;
   const dy = py < y ? y - py : py > y + h ? py - (y + h) : 0;
-  return Math.hypot(dx, dy);
+  return hypot(dx, dy);
 }

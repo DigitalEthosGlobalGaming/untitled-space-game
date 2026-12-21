@@ -41,6 +41,11 @@ export interface DroneMind {
   wy: number;
   /** Facing (radians, atan2(dx, dz) convention like the renderer). */
   heading: number;
+  /**
+   * Airlock being cycled through (T103): the drone waits on `tile` until `until` (tick), then walks
+   * on. Kept until it leaves the tile so it cycles once per pass. Absent in older saves.
+   */
+  airlock?: { tile: number; until: number };
 }
 
 export const Drone = defineComponent('Drone', {

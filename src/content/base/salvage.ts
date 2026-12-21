@@ -4,6 +4,7 @@ import { defineDebris, defineLootTable } from '../define';
  * Model paths are render hints only (the sim never reads them), relative to the assets root.
  * Loot is limited to the base tier (scrap, wire, gear, circuit, data). Raw materials (silicon,
  * iron, copper, gold) are a later tier and must not drop yet (content.test enforces this).
+ * Balance (T108): scrap is the common drop; gears are uncommon (the Fabricator presses them from scrap).
  */
 const SPACE_KIT = 'kenney/space-kit/models';
 
@@ -12,7 +13,7 @@ export const LOOT_TABLES = [
     id: 'rubble_loot',
     rolls: { min: 1, max: 1 },
     entries: [
-      { item: 'scrap_plate', weight: 8, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 10, min: 1, max: 3 },
       { item: 'wire', weight: 2, min: 1, max: 2 },
     ],
   }),
@@ -20,8 +21,8 @@ export const LOOT_TABLES = [
     id: 'hull_chunk_loot',
     rolls: { min: 1, max: 2 },
     entries: [
-      { item: 'scrap_plate', weight: 10, min: 2, max: 4 },
-      { item: 'gear', weight: 5, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 14, min: 2, max: 5 },
+      { item: 'gear', weight: 2, min: 1, max: 1 },
       { item: 'wire', weight: 3, min: 1, max: 3 },
     ],
   }),
@@ -31,7 +32,7 @@ export const LOOT_TABLES = [
     entries: [
       { item: 'circuit', weight: 4, min: 1, max: 1 },
       { item: 'wire', weight: 3, min: 1, max: 2 },
-      { item: 'scrap_plate', weight: 3, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 5, min: 1, max: 3 },
       { item: 'data_core', weight: 1, min: 1, max: 1 },
     ],
   }),
@@ -42,7 +43,8 @@ export const LOOT_TABLES = [
     entries: [
       { item: 'circuit', weight: 4, min: 1, max: 2 },
       { item: 'wire', weight: 5, min: 2, max: 5 },
-      { item: 'gear', weight: 4, min: 1, max: 3 },
+      { item: 'gear', weight: 2, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 4, min: 2, max: 4 },
       { item: 'data_core', weight: 1, min: 1, max: 1 },
     ],
   }),
@@ -50,7 +52,7 @@ export const LOOT_TABLES = [
     id: 'volatile_canister_loot',
     rolls: { min: 1, max: 2 },
     entries: [
-      { item: 'scrap_plate', weight: 6, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 8, min: 1, max: 3 },
       { item: 'circuit', weight: 3, min: 1, max: 1 },
       { item: 'data_core', weight: 1, min: 1, max: 2 },
     ],
@@ -61,8 +63,21 @@ export const LOOT_TABLES = [
     guaranteed: [{ item: 'data_core', min: 1, max: 2 }],
     entries: [
       { item: 'circuit', weight: 4, min: 1, max: 3 },
-      { item: 'gear', weight: 4, min: 2, max: 4 },
-      { item: 'scrap_plate', weight: 5, min: 4, max: 8 },
+      { item: 'gear', weight: 2, min: 1, max: 3 },
+      { item: 'scrap_plate', weight: 8, min: 5, max: 10 },
+    ],
+  }),
+  // Derelict signal (T98): the big one. Always data cores.
+  defineLootTable({
+    id: 'derelict_hulk_loot',
+    rolls: { min: 4, max: 6 },
+    guaranteed: [{ item: 'data_core', min: 3, max: 4 }],
+    entries: [
+      { item: 'circuit', weight: 5, min: 2, max: 3 },
+      { item: 'data_core', weight: 2, min: 1, max: 2 },
+      { item: 'gear', weight: 2, min: 1, max: 3 },
+      { item: 'wire', weight: 3, min: 2, max: 4 },
+      { item: 'scrap_plate', weight: 7, min: 5, max: 10 },
     ],
   }),
 ];
@@ -155,5 +170,22 @@ export const DEBRIS = [
     restitution: 0.1,
     tags: ['wreck', 'large'],
     models: [`${SPACE_KIT}/craft_cargoA.glb`, `${SPACE_KIT}/craft_miner.glb`],
+  }),
+  // Derelict signal wreck: too heavy for the Core beam alone (mass × beamHoldAccel > one beam's
+  // force), so collectors in range must assist (or research must raise beam strength).
+  defineDebris({
+    id: 'derelict_hulk',
+    name: 'Derelict Hulk',
+    mass: 90,
+    radius: 2.4,
+    shape: { kind: 'box', halfX: 2.1, halfZ: 1.2, halfY: 0.7 },
+    lootTable: 'derelict_hulk_loot',
+    spawnWeight: 0,
+    breakTime: 14,
+    value: 40,
+    wreck: true,
+    restitution: 0.05,
+    tags: ['wreck', 'large'],
+    models: [`${SPACE_KIT}/craft_cargoB.glb`],
   }),
 ];

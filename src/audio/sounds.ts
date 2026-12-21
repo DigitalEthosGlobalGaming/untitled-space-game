@@ -6,6 +6,7 @@
  * Levels are in dB relative to the bus; the bus sliders do the mixing.
  */
 import type { SimEventMap } from '../core/events';
+import { isBigCatch } from '../render/bigCatch';
 
 export type BusId = 'sfx' | 'ui' | 'ambient' | 'music';
 
@@ -15,6 +16,8 @@ export interface SoundDef {
   bus: BusId;
   /** Level in dB relative to the bus (0 = unity). */
   db: number;
+  /** Fixed playback rate (pitch + speed), e.g. 0.5 = an octave down. Default 1. */
+  rate?: number;
   /** Random pitch spread as a fraction (0.06 = +/-6%, about a semitone). */
   pitchVar?: number;
   /** Random level spread in dB (+/-). */
@@ -38,6 +41,9 @@ export const SOUNDS = {
   tractorHum: { files: ['scifi/engineCircular_000.ogg'], bus: 'sfx', db: -10, loop: true },
   beamGrab: { files: ['scifi/forceField_000.ogg'], bus: 'sfx', db: -9, pitchVar: 0.05, cooldownMs: 120, maxVoices: 2 },
   beamBreak: { files: ['scifi/laserSmall_000.ogg'], bus: 'sfx', db: -8, pitchVar: 0.08, cooldownMs: 80, maxVoices: 3, positional: true },
+
+  /** A tap's yank (T115): the grab sound, short and high. */
+  beamTug: { files: ['scifi/forceField_000.ogg'], bus: 'sfx', db: -11, rate: 1.9, pitchVar: 0.06, dbVar: 1, cooldownMs: 80, maxVoices: 2 },
 
   // ---- salvage
   catchClean: {
@@ -72,6 +78,9 @@ export const SOUNDS = {
     positional: true,
     minGain: 0.45,
   },
+  /** Glinting debris caught (T117): a bright flourish, then three rising chimes (see GameAudio). */
+  jackpot: { files: ['digital/powerUp7.mp3'], bus: 'sfx', db: -4, rate: 1.35, cooldownMs: 500, maxVoices: 1, positional: true, minGain: 0.6 },
+  jackpotChime: { files: ['digital/pepSound1.mp3'], bus: 'sfx', db: -8, rate: 1.4, cooldownMs: 60, maxVoices: 3 },
   overflow: { files: ['interface/glitch_001.ogg', 'interface/glitch_003.ogg'], bus: 'sfx', db: -8, pitchVar: 0.06, cooldownMs: 250, maxVoices: 2, positional: true },
   hullHit: {
     files: ['scifi/impactMetal_002.ogg', 'scifi/impactMetal_004.ogg'],
@@ -114,11 +123,48 @@ export const SOUNDS = {
   // ---- drones
   droneOrdered: { files: ['digital/pepSound1.mp3'], bus: 'ui', db: -8, pitchVar: 0.03, cooldownMs: 80, maxVoices: 2 },
   droneBuilt: { files: ['digital/phaserUp3.mp3'], bus: 'sfx', db: -9, pitchVar: 0.05, cooldownMs: 150, maxVoices: 2, positional: true },
+  /** A drone scrapped by the player: a small, quiet crunch. */
+  droneDestroyed: { files: ['scifi/explosionCrunch_000.ogg'], bus: 'sfx', db: -12, pitchVar: 0.08, cooldownMs: 150, maxVoices: 2, positional: true },
+  /** A stack thrown away from a building's box. */
+  itemsDiscarded: { files: ['interface/glitch_001.ogg'], bus: 'ui', db: -12, pitchVar: 0.05, cooldownMs: 120, maxVoices: 1 },
 
   // ---- station-wide notices
   researchComplete: { files: ['digital/powerUp7.mp3'], bus: 'ui', db: -5, cooldownMs: 400, maxVoices: 1 },
   itemDiscovered: { files: ['interface/confirmation_002.ogg'], bus: 'ui', db: -8, cooldownMs: 300, maxVoices: 1 },
   brownout: { files: ['digital/lowThreeTone.mp3'], bus: 'ui', db: -6, cooldownMs: 4000, maxVoices: 1 },
+
+  // ---- story events (T95-T99)
+  /** The parent's test: a new one, a progress tick, a pass. */
+  testStarted: { files: ['interface/select_003.ogg'], bus: 'ui', db: -12, rate: 1.25, cooldownMs: 300, maxVoices: 1 },
+  testTick: { files: ['interface/tick_001.ogg'], bus: 'ui', db: -10, rate: 1.4, cooldownMs: 120, maxVoices: 1 },
+  testPassed: { files: ['interface/confirmation_001.ogg'], bus: 'ui', db: -6, rate: 0.85, cooldownMs: 500, maxVoices: 1 },
+  /** Debris storm: warning klaxon (low), a looping rumble while it runs, an all-clear. */
+  stormWarning: { files: ['digital/lowThreeTone.mp3'], bus: 'ui', db: -4, rate: 0.7, cooldownMs: 2000, maxVoices: 1 },
+  stormRumble: { files: ['scifi/spaceEngineLow_000.ogg'], bus: 'sfx', db: -4, rate: 0.55, loop: true },
+  stormClear: { files: ['digital/threeTone2.mp3'], bus: 'ui', db: -7, rate: 0.85, cooldownMs: 2000, maxVoices: 1 },
+  /** Derelict signal: a sonar-like ping when announced; a falling tone when it gets away. */
+  derelictPing: { files: ['digital/pepSound1.mp3'], bus: 'ui', db: -5, rate: 0.55, cooldownMs: 500, maxVoices: 2 },
+  derelictLost: { files: ['interface/minimize_005.ogg'], bus: 'ui', db: -8, rate: 0.75, cooldownMs: 1000, maxVoices: 1 },
+  /** Power surge: crackle on the warned generator, a hard zap when it trips, a spin-up when back. */
+  surgeCrackle: { files: ['interface/glitch_001.ogg', 'interface/glitch_003.ogg'], bus: 'sfx', db: -9, pitchVar: 0.1, cooldownMs: 180, maxVoices: 2, positional: true, minGain: 0.3 },
+  surgeTrip: { files: ['digital/zap1.mp3'], bus: 'sfx', db: -4, pitchVar: 0.05, cooldownMs: 400, maxVoices: 1, positional: true, minGain: 0.5 },
+  surgeRestored: { files: ['digital/phaserUp3.mp3'], bus: 'sfx', db: -10, rate: 0.8, cooldownMs: 400, maxVoices: 1, positional: true, minGain: 0.35 },
+
+  // ---- station air, ejecta, machines (T101-T107; noise sounds are synthesised in noiseSynth.ts)
+  /** A room starts venting: a deep thump under the roar loop. */
+  airBreach: { files: ['scifi/lowFrequency_explosion_001.ogg'], bus: 'sfx', db: -3, rate: 0.7, cooldownMs: 600, maxVoices: 1, positional: true, minGain: 0.55 },
+  /** The hole is closed again. */
+  airSealed: { files: ['scifi/doorClose_001.ogg'], bus: 'sfx', db: -7, rate: 0.75, cooldownMs: 400, maxVoices: 1, positional: true, minGain: 0.4 },
+  /** A lost drone was caught and rebuilt at the Core. */
+  droneRecovered: { files: ['digital/phaserUp3.mp3'], bus: 'sfx', db: -7, rate: 1.15, cooldownMs: 300, maxVoices: 1, positional: true, minGain: 0.5 },
+  cargoRecovered: { files: ['interface/confirmation_002.ogg'], bus: 'sfx', db: -9, rate: 0.9, cooldownMs: 300, maxVoices: 1, positional: true, minGain: 0.4 },
+  /** An ejected piece drifted off or broke up. */
+  ejectaLost: { files: ['interface/minimize_005.ogg'], bus: 'sfx', db: -10, rate: 0.6, cooldownMs: 600, maxVoices: 1, positional: true, minGain: 0.3 },
+  /** Airlock door thunk at the end of a cycle hiss. */
+  airlockClunk: { files: ['scifi/doorClose_001.ogg'], bus: 'sfx', db: -15, rate: 1.35, pitchVar: 0.05, cooldownMs: 200, maxVoices: 2, positional: true },
+  smelted: { files: ['interface/drop_002.ogg', 'interface/drop_003.ogg'], bus: 'sfx', db: -15, rate: 0.75, pitchVar: 0.06, cooldownMs: 160, maxVoices: 2, positional: true },
+  crafted: { files: ['interface/maximize_006.ogg'], bus: 'sfx', db: -14, rate: 1.3, pitchVar: 0.04, cooldownMs: 200, maxVoices: 2, positional: true },
+  generatorFire: { files: ['scifi/explosionCrunch_002.ogg'], bus: 'sfx', db: -8, rate: 1.25, cooldownMs: 500, maxVoices: 1, positional: true, minGain: 0.45 },
 
   // ---- UI
   uiHover: { files: ['interface/tick_002.ogg'], bus: 'ui', db: -20, pitchVar: 0.04, cooldownMs: 40, maxVoices: 2 },
@@ -146,6 +192,8 @@ export interface SoundCue {
   z?: number;
   /** Extra level in dB on top of the def (e.g. bigger hits are louder). */
   db?: number;
+  /** Extra playback rate on top of the def's. */
+  rate?: number;
 }
 
 type CueFn<K extends keyof SimEventMap> = (p: SimEventMap[K]) => SoundCue | null;
@@ -157,7 +205,10 @@ const at = (sound: SoundId, x: number, z: number, db = 0): SoundCue | null =>
 /** Sim event -> sound. Events missing here are silent (or handled by polling in GameAudio). */
 export const EVENT_CUES: EventCueMap = {
   'salvage.captured': (e) =>
-    at(e.byCollector ? 'collectorCatch' : e.quality === 'clean' ? 'catchClean' : 'catchRough', e.x, e.z, e.def === 'derelict_wreck' ? 4 : 0),
+    at(e.byCollector ? 'collectorCatch' : e.quality === 'clean' ? 'catchClean' : 'catchRough', e.x, e.z, isBigCatch(e.def) ? 4 : 0),
+  // Heavier pieces answer lower.
+  'beam.tugged': (e) => ({ sound: 'beamTug', rate: 0.75 + 0.25 * Math.min(1, e.speed / 9) }),
+  'salvage.jackpot': (e) => at('jackpot', e.x, e.z),
   'inventory.overflow': (e) => at('overflow', e.x, e.z),
   // Building hits only: wall hits already play hullHit in the same tick.
   'salvage.wrecked': (e) => (e.cause === 'building' ? at('hullHit', e.x, e.z, -2) : null),
@@ -168,12 +219,34 @@ export const EVENT_CUES: EventCueMap = {
   'construction.cancelled': () => ({ sound: 'blueprintCancelled' }),
   'construction.completed': (e) => at('buildComplete', e.x, e.z),
   'construction.deconstructed': (e) => at('deconstruct', e.x, e.z),
+  'construction.destroyed': (e) => at('droneDestroyed', e.x, e.z),
   'drone.fabricated': (e) => at('droneBuilt', e.x, e.z),
+  'drone.destroyed': (e) => at('droneDestroyed', e.x, e.z),
+  'inventory.discarded': () => ({ sound: 'itemsDiscarded' }),
   'research.completed': () => ({ sound: 'researchComplete' }),
   'item.discovered': () => ({ sound: 'itemDiscovered' }),
   'command.rejected': () => ({ sound: 'denied' }),
   'game.paused': () => ({ sound: 'pauseOn' }),
   'game.resumed': () => ({ sound: 'pauseOff' }),
+  'parent.testStarted': () => ({ sound: 'testStarted' }),
+  'parent.testPassed': () => ({ sound: 'testPassed' }),
+  'quota.started': () => ({ sound: 'testStarted' }),
+  'station.levelUp': () => ({ sound: 'testPassed', rate: 1.2 }),
+  'storm.warning': () => ({ sound: 'stormWarning' }),
+  'storm.ended': () => ({ sound: 'stormClear' }),
+  'derelict.announced': () => ({ sound: 'derelictPing' }),
+  'derelict.left': () => ({ sound: 'derelictLost' }),
+  'power.surgeWarning': (e) => at('surgeCrackle', e.x, e.z),
+  'power.surge': (e) => at('surgeTrip', e.x, e.z),
+  'derelict.caught': () => ({ sound: 'derelictPing', rate: 1.7, db: -2 }),
+  'atmo.breach': (e) => at('airBreach', e.x, e.z),
+  'atmo.sealed': (e) => at('airSealed', e.x, e.z),
+  'drone.recovered': (e) => at('droneRecovered', e.x, e.z),
+  'ejecta.lost': () => ({ sound: 'ejectaLost' }),
+  'smelter.smelted': (e) => at('smelted', e.x, e.z),
+  'crafter.crafted': (e) => at('crafted', e.x, e.z),
+  'recycler.recycled': (e) => (e.outputs.length > 0 ? at('smelted', e.x, e.z, -3) : null),
+  'generator.fire': (e) => at('generatorFire', e.x, e.z),
 };
 
 /** Map one event to its cue (null = silent). */

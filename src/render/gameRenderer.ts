@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import type { Game } from '../game/game';
 import { Backdrop } from './backdrop';
+import { isBigCatch } from './bigCatch';
 import { CameraRig } from './cameraRig';
 import { Beams } from './effects/beams';
 import { DashLines } from './effects/dashLines';
@@ -15,16 +16,25 @@ import { Particles } from './effects/particles';
 import { Ring } from './effects/rings';
 import { ITEM_COLORS } from './itemIcons';
 import { RenderContext } from './renderContext';
+import { AirView } from './views/airView';
 import { BuildingsView } from './views/buildingsView';
+import { CatchView } from './views/catchView';
 import { DebrisView } from './views/debrisView';
 import { DroneView } from './views/droneView';
 import { CollectorRanges, collectorZones, type CollectorZone } from './views/collectorRanges';
+import { MachinesView } from './views/machinesView';
 import { OverlayView } from './views/overlayView';
 import { StationView } from './views/stationView';
+import { StoryView } from './views/storyView';
 
 const CYAN = 0x5fe3ff;
 const GOLD = 0xffd66b;
 const ORANGE = 0xff7a2a;
+/**
+ * Tiles past the debris spawn line the view must stay clear of (about the biggest piece's radius),
+ * so a piece is never seen appearing (T89).
+ */
+const SPAWN_HIDE_MARGIN = 3.5;
 /** Hovered debris no beam can reach. */
 const OUT_OF_REACH = 0xff3b30;
 /** Drone hover / selection outline: soft (under 1, so it doesn't bloom over the small model). */
@@ -42,6 +52,11 @@ const SHAKE_LIMIT = {
   explosion: { perSecond: 0.6, burst: 1 },
   catch: { perSecond: 0.5, burst: 0.8 },
 } as const;
+/**
+ * Shadow map redraws per second when only movers (drones, doors, pop-ins) changed (T63). The map
+ * is also redrawn at once when the shadow camera moves or the station structure changes.
+ */
+const SHADOW_HZ = 10;
 /** Hull damage below this (non-destroying) gives no shake. */
 const HULL_SHAKE_MIN_DAMAGE = 3;
 /** Seconds before the same tile can shake the camera again (unless it is destroyed). */
@@ -92,6 +107,14 @@ export class GameRenderer {
   readonly focusBoxes: HighlightBoxes;
   /** Deconstruct tool preview (set by the placement tool). */
   readonly previewBoxes: HighlightBoxes;
+  /** Storm, derelict and surge visuals (T97-T99). */
+  readonly story: StoryView;
+  /** Room air, breaches, ejecta (T101/T102). */
+  readonly air: AirView;
+  /** Machine activity, output pops, generator fires (T104-T106). */
+  readonly machines: MachinesView;
+  /** Tug flashes, glinting debris (T115, T117). */
+  readonly catches: CatchView;
 
   /** Set by the player controller each frame. */
   hoverId: number | null = null;
@@ -102,6 +125,8 @@ export class GameRenderer {
   hoverBuilding: number | null = null;
   selectedBuilding: number | null = null;
   hintId: number | null = null;
+  /** Whose Core beam gets the lock ring (every player's beam is drawn). */
+  playerId = 'local';
   /** Reduce-flash accessibility toggle. */
   reduceFlash = false;
 
@@ -126,6 +151,9 @@ export class GameRenderer {
   /** Render time each tile last shook the camera (hull hit cooldown). */
   private readonly hullShakeAt = new Map<number, number>();
   private haloFlash = 0;
+  /** Base sun key and bloom intensity (a power surge dips / boosts them: StoryView, T112). */
+  private sunBase = 1;
+  private bloomBase = 1;
   private pauseK = 0;
   private heldAlpha = 1;
   private readonly v1 = new THREE.Vector3();
@@ -134,12 +162,22 @@ export class GameRenderer {
   private readonly offs: (() => void)[] = [];
   /** Render-only hazard light phase per volatile debris. */
   private readonly fusePhase = new Map<number, number>();
+  /** Emitter id -> collector building, rebuilt each frame (beam origins). */
+  private readonly eidByEmitter = new Map<number, number>();
+  /** Seconds until the next throttled shadow map redraw. */
+  private shadowT = 0;
+  private shadowStructure = -1;
+  private shadowBuildings = -1;
+  /** Warm-up pass: sync the views without drawing. */
+  private noDraw = false;
 
   constructor(container: HTMLElement, game: Game) {
     this.game = game;
     this.ctx = new RenderContext(container, this.rig.camera);
     const scene = this.ctx.scene;
     this.backdrop = new Backdrop(scene);
+    this.sunBase = this.backdrop.sun.intensity;
+    this.bloomBase = this.ctx.bloom.intensity;
     this.station = new StationView(scene, game);
     this.debris = new DebrisView(scene, game.sim.registry);
     this.beams = new Beams(scene);
@@ -157,12 +195,18 @@ export class GameRenderer {
     this.droneBoxes = new HighlightBoxes(scene, 4, { fill: 0.025, edge: 0.5, pulseSpeed: 3, pulseDepth: 0.2 });
     this.focusBoxes = new HighlightBoxes(scene, 4, { fill: 0.08, edge: 0.75, pulseSpeed: 4, pulseDepth: 0.3 });
     this.previewBoxes = new HighlightBoxes(scene, 512, { fill: 0.26, edge: 1, pulseSpeed: 6, pulseDepth: 0.25, renderOrder: 4 });
-    this.overlay = new OverlayView(scene, game);
+    this.overlay = new OverlayView(scene, game, (o) => this.ctx.labelAnchor(o));
     this.focusRanges = new CollectorRanges(scene);
     this.guideLines = new DashLines(scene, 6);
+    this.story = new StoryView(scene, game, { debris: this.debris, buildings: this.buildings, particles: this.particles, flashes: this.flashes, rig: this.rig });
+    this.air = new AirView(scene, game, { particles: this.particles, flashes: this.flashes, debris: this.debris, drones: this.drones, station: this.station, rig: this.rig });
+    this.machines = new MachinesView(scene, game, { particles: this.particles, flashes: this.flashes, rig: this.rig });
+    this.catches = new CatchView(scene, game, { debris: this.debris, particles: this.particles, flashes: this.flashes });
     this.station.dronePoses = this.drones.poses;
     this.particles.setViewportHeight(window.innerHeight);
-    window.addEventListener('resize', () => this.particles.setViewportHeight(window.innerHeight));
+    const fit = () => this.particles.setViewportHeight(window.innerHeight);
+    window.addEventListener('resize', fit);
+    this.offs.push(() => window.removeEventListener('resize', fit));
     this.flyers.onArrive = () => this.station.squashCore(0.35);
     this.subscribe();
   }
@@ -171,8 +215,31 @@ export class GameRenderer {
     await Promise.all([this.station.load(), this.debris.preload(), this.buildings.load(), this.drones.load()]);
   }
 
+  /**
+   * Shader warm-up (T67), after `load`: sync the views once (so the station, drones and debris
+   * exist), keep every building def's instanced variants in the graph, pre-compile the scene's
+   * programs and draw one full frame (shadow + post-processing), so the first real frame doesn't
+   * stall compiling shaders.
+   */
+  async warmUp(): Promise<void> {
+    this.buildings.setWarm(true);
+    this.noDraw = true;
+    try {
+      this.update(1, 0, this.game.sim.paused);
+    } finally {
+      this.noDraw = false;
+    }
+    await this.ctx.warmUp();
+    this.buildings.setWarm(false);
+  }
+
   dispose(): void {
     for (const off of this.offs) off();
+    this.story.dispose();
+    this.air.dispose();
+    this.machines.dispose();
+    this.catches.dispose();
+    this.ctx.dispose();
   }
 
   // ------------------------------------------------------------------ sim events -> feedback
@@ -181,7 +248,7 @@ export class GameRenderer {
     const ev = this.game.sim.events;
     this.offs.push(
       ev.on('salvage.captured', (e) => {
-        const wreck = e.def === 'derelict_wreck';
+        const wreck = isBigCatch(e.def);
         const clean = e.quality === 'clean';
         this.flashes.spawn(e.x, 0.4, e.z, CYAN, wreck ? 6 : 2.6, wreck ? 0.6 : 0.35, this.flashI(3));
         this.particles.burst(e.x, 0.3, e.z, {
@@ -218,6 +285,11 @@ export class GameRenderer {
           this.haloFlash = Math.min(1.5, this.haloFlash + (wreck ? 1.5 : 0.8));
         }
         this.shake('catch', wreck ? TRAUMA.large : clean ? 0.06 : TRAUMA.small);
+      }),
+      ev.on('salvage.jackpot', () => {
+        this.station.squashCore(1);
+        this.haloFlash = 1.5;
+        this.shake('catch', TRAUMA.medium);
       }),
       // Debris that hit a structure breaks up: a small grey puff and a spark (no loot).
       ev.on('salvage.wrecked', (e) => {
@@ -292,10 +364,21 @@ export class GameRenderer {
         this.particles.burst(e.x, 0.3, e.z, { count: 16, color: ORANGE, intensity: 2.5, speed: [1, 3], life: [0.3, 0.6], size: [0.06, 0.14] });
         this.particles.burst(e.x, 0.3, e.z, { count: 10, color: 0x9aa3ad, intensity: 0.6, speed: [0.5, 2], life: [0.6, 1.2], size: [0.15, 0.3] });
       }),
+      ev.on('construction.destroyed', (e) => {
+        // A platform scrapped outright (T111): a sharp flash and grey fragments.
+        this.flashes.spawn(e.x, 0.2, e.z, ORANGE, 1.2, 0.25, this.flashI(2));
+        this.particles.burst(e.x, 0.1, e.z, { count: 14, color: 0x9aa3ad, intensity: 0.8, speed: [1, 3], life: [0.5, 1], size: [0.1, 0.22] });
+      }),
       ev.on('drone.fabricated', (e) => {
         this.flashes.spawn(e.x, 0.4, e.z, CYAN, 1.8, 0.4, this.flashI(3));
         this.particles.burst(e.x, 0.3, e.z, { count: 20, color: CYAN, intensity: 3, speed: [1, 3], life: [0.3, 0.6], size: [0.06, 0.14] });
         this.station.squashCore(0.4);
+      }),
+      ev.on('drone.destroyed', (e) => {
+        // A small puff: a few orange sparks and grey smoke where it stood.
+        this.flashes.spawn(e.x, 0.4, e.z, ORANGE, 1, 0.2, this.flashI(1.5));
+        this.particles.burst(e.x, 0.35, e.z, { count: 10, color: ORANGE, intensity: 2, speed: [1, 2.5], life: [0.2, 0.45], size: [0.05, 0.1] });
+        this.particles.burst(e.x, 0.35, e.z, { count: 8, color: 0x9aa3ad, intensity: 0.5, speed: [0.3, 1.2], life: [0.5, 1], size: [0.12, 0.24], lift: 0.6, drag: 2 });
       }),
       ev.on('drone.dropoff', (e) => {
         const col = ITEM_COLORS[e.item];
@@ -347,6 +430,16 @@ export class GameRenderer {
     return p ? this.v2.set(p.x, 0, p.z) : null;
   };
 
+  /** As `update` without drawing (a hidden tab in co-op): effects run out instead of piling up. */
+  updateHidden(alpha: number, dt: number, paused: boolean): void {
+    this.noDraw = true;
+    try {
+      this.update(alpha, dt, paused);
+    } finally {
+      this.noDraw = false;
+    }
+  }
+
   update(alpha: number, dt: number, paused: boolean): void {
     this.time += dt;
     // Gameplay pause: physics / drone prev+current stop advancing, so hold the last alpha (the
@@ -366,8 +459,9 @@ export class GameRenderer {
     const field = g.salvage.field;
     this.debris.tint.clear();
     if (this.hoverId !== null) this.debris.tint.set(this.hoverId, 1.7);
-    const coreEm = g.coreEmitter();
+    const coreEm = g.beamOf(this.playerId);
     for (const t of coreEm?.targets ?? []) this.debris.tint.set(t, 1.45);
+    this.catches.tint();
     this.debris.update(g.physics.getRenderSnapshot(), alpha, field);
 
     this.station.update(realDt, this.targetOfBuilding);
@@ -382,7 +476,10 @@ export class GameRenderer {
     if (hp && hd) {
       // Out of every beam's reach: red ring + a dashed guide to the nearest collector (or Core).
       const reach = this.nearestReach(hp.x, hp.z);
+      const tug = Math.hypot(hp.x - g.coreX, hp.z - g.coreZ) <= g.tugRange();
       if (reach.inRange) this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, CYAN, 1.6, this.time * 4);
+      // Past the beam but a tap still reaches it: a dimmer, still ring.
+      else if (tug) this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, CYAN, 0.8, 0);
       else {
         this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, OUT_OF_REACH, 1.8, 0);
         this.guideLines.draw(hp.x, hp.z, reach.x, reach.z, OUT_OF_REACH, 1.3, { width: 0.1, dash: 0.7, phase: this.time * 1.2, y: 0.09 });
@@ -391,7 +488,7 @@ export class GameRenderer {
     this.guideLines.end();
     const lockId = coreEm?.targets[0];
     const lp = lockId === undefined ? undefined : this.debris.poses.get(lockId);
-    if (lp) this.lockRing.set(lp.x, lp.z, this.radiusOf(lockId!) + 0.3, g.coreGentle ? 0x6dffd8 : CYAN, 2.2, -this.time * 6);
+    if (lp) this.lockRing.set(lp.x, lp.z, this.radiusOf(lockId!) + 0.3, coreEm!.pullSpeed < coreEm!.maxPullSpeed * 0.75 ? 0x6dffd8 : CYAN, 2.2, -this.time * 6);
     else this.lockRing.hide();
     const np = this.hintId === null ? undefined : this.debris.poses.get(this.hintId);
     if (np && this.hintId !== this.hoverId) {
@@ -412,7 +509,9 @@ export class GameRenderer {
     this.overlay.update(realDt);
     this.updateFocusRanges();
     this.haloFlash = Math.max(0, this.haloFlash - realDt * 2.5);
-    this.halo.set(g.coreX, g.coreZ, g.config.coreStandoff + 0.55, CYAN, 0.35 + this.haloFlash * 2.2, this.time, 0.02);
+    // A power surge makes the halo stutter with the station lights (T112).
+    const haloDip = 1 - 0.9 * this.story.lightDip;
+    this.halo.set(g.coreX, g.coreZ, g.coreStandoff() + 0.55, CYAN, (0.35 + this.haloFlash * 2.2) * haloDip, this.time, 0.02);
 
     // Hazard markers: volatile canisters pulse red, wrecks blink an amber beacon.
     this.markers.begin();
@@ -439,6 +538,9 @@ export class GameRenderer {
     this.beams.begin();
     const tractor = g.salvage.tractor;
     const breakTime = g.salvage.tuning.beamBreakTime;
+    const eidByEmitter = this.eidByEmitter;
+    eidByEmitter.clear();
+    if (tractor.locks.size > 0) for (const [b, id] of g.emitterByEid) eidByEmitter.set(id, b);
     for (const lock of tractor.locks.values()) {
       const tp = this.debris.poses.get(lock.targetId);
       if (!tp) continue;
@@ -446,10 +548,9 @@ export class GameRenderer {
         const em = tractor.getEmitter(emId);
         if (!em) continue;
         const from = this.v1;
-        if (em === coreEm) from.copy(this.station.coreEye);
+        if (g.isCoreBeam(emId)) from.copy(this.station.coreEye);
         else {
-          let eid = -1;
-          for (const [b, id] of g.emitterByEid) if (id === emId) eid = b;
+          const eid = eidByEmitter.get(emId) ?? -1;
           if (eid < 0 || !this.station.arrayTip(eid, from)) from.set(em.x, 0.8, em.z);
         }
         this.beams.draw(
@@ -459,14 +560,27 @@ export class GameRenderer {
             strain: lock.strain,
             overload: Math.min(1, lock.overload / breakTime),
             gentle: em.pullSpeed < em.maxPullSpeed * 0.75,
-            width: em === coreEm ? 0.6 : 0.42,
+            width: g.isCoreBeam(emId) ? 0.6 : 0.42,
           },
           this.rig.camera,
           this.time,
         );
       }
     }
+    this.catches.drawBeams(this.beams, this.station.coreEye, this.rig.camera, this.time);
     this.beams.end();
+
+    this.story.reduceFlash = this.reduceFlash;
+    this.story.update(realDt, paused);
+    // Surge (T112): the station lights dip, the trip blooms.
+    this.backdrop.sun.intensity = this.sunBase * (1 - 0.6 * this.story.lightDip);
+    this.ctx.bloom.intensity = this.bloomBase + this.story.bloomBoost;
+    this.air.reduceFlash = this.reduceFlash;
+    this.air.update(realDt, paused);
+    this.machines.reduceFlash = this.reduceFlash;
+    this.machines.update(realDt, paused);
+    this.catches.reduceFlash = this.reduceFlash;
+    this.catches.update(realDt, this.time, paused, this.hoverId);
 
     this.flyers.update(realDt, this.station.coreEye);
     this.particles.update(realDt);
@@ -476,9 +590,29 @@ export class GameRenderer {
     this.rig.update(realDt);
     this.backdrop.follow(this.rig.camera);
     // Shadows cover what's on screen: centred on the view's ground point, sized by zoom.
+    let shadowMoved = false;
     if (this.rig.screenToGround(innerWidth / 2, innerHeight / 2, innerWidth, innerHeight, this.v1))
-      this.backdrop.fitShadow(this.v1, this.rig.zoomDistance * 0.85 + 6);
-    this.ctx.render(realDt);
+      shadowMoved = this.backdrop.fitShadow(this.v1, this.rig.zoomDistance * 0.85 + 6);
+    this.updateShadowMap(realDt, shadowMoved);
+    if (!this.noDraw) this.ctx.render(realDt);
+  }
+
+  /**
+   * The shadow map is redrawn only when needed (T63): at once when the shadow camera moved or the
+   * station / building set changed, otherwise at SHADOW_HZ so drones and doors keep casting.
+   */
+  private updateShadowMap(dt: number, moved: boolean): void {
+    const sm = this.ctx.renderer.shadowMap;
+    if (!this.backdrop.sun.castShadow) return;
+    const structure = this.game.station.grid.structureVersion;
+    const blds = this.buildings.instanceCount;
+    this.shadowT -= dt;
+    if (moved || this.shadowT <= 0 || structure !== this.shadowStructure || blds !== this.shadowBuildings) {
+      sm.needsUpdate = true;
+      this.shadowT = 1 / SHADOW_HZ;
+      this.shadowStructure = structure;
+      this.shadowBuildings = blds;
+    }
   }
 
   /**
@@ -522,12 +656,24 @@ export class GameRenderer {
   }
 
   set shadows(on: boolean) {
+    if (on === this.backdrop.sun.castShadow) return;
     this.backdrop.sun.castShadow = on;
+    this.ctx.renderer.shadowMap.needsUpdate = true;
   }
 
-  /** Camera pan limits follow the station grid (bigger grids, e.g. the stress station). */
+  /**
+   * Camera pan limits follow the station grid (bigger grids, e.g. the stress station), and the
+   * debris spawn line stays off-screen at every zoom and rotation (T89): pieces drift in from
+   * beyond the view instead of popping into existence.
+   */
   private fitCameraBounds(): void {
     const st = this.game.station;
+    const sc = this.game.salvage.field.config;
+    const lineMin = Math.min(sc.spawnLine.ax, sc.spawnLine.bx);
+    const lineMax = Math.max(sc.spawnLine.ax, sc.spawnLine.bx);
+    // Upstream side only: with a rightward drift the line is on the left.
+    this.rig.keepOut.minX = sc.driftX >= 0 ? lineMax + SPAWN_HIDE_MARGIN : -Infinity;
+    this.rig.keepOut.maxX = sc.driftX < 0 ? lineMin - SPAWN_HIDE_MARGIN : Infinity;
     const b = this.rig.bounds;
     const m = 16; // room to see the debris stream beside the grid
     const minX = st.originX - m;

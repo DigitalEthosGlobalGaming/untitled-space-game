@@ -47,6 +47,8 @@ export class AStar {
   private readonly heap: MinHeap;
   /** Nodes expanded by the last search (for profiling). */
   lastExpanded = 0;
+  /** Extra cost (in orthogonal steps) for entering an airlock tile: drones wait while it cycles. */
+  airlockCost = 0;
 
   constructor(width: number, height: number) {
     this.w = width;
@@ -126,6 +128,7 @@ export class AStar {
           cost = SQRT2;
         }
         if (closed[nb] === stamp) continue;
+        if (this.airlockCost > 0 && grid.kinds[nb] === TileKind.Airlock) cost += this.airlockCost;
         const ng = gc + cost;
         if (seen[nb] !== stamp || ng < g[nb] - 1e-9) {
           seen[nb] = stamp;

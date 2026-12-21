@@ -11,6 +11,8 @@ import type { ResearchDef } from './types';
 export interface ResearchView {
   isUnlocked(id: string): boolean;
   isItemDiscovered(item: string): boolean;
+  /** The parent's test `id` has been passed (optional: views without tests treat it as not passed). */
+  isTestPassed?(id: string): boolean;
 }
 
 /** Whether a node is visible in the (hidden-by-default) research graph. */
@@ -19,7 +21,11 @@ export function isResearchRevealed(def: ResearchDef, view: ResearchView): boolea
   if (!def.prerequisites.every((p) => view.isUnlocked(p))) return false;
   if (def.revealedBy.length === 0) return true;
   return def.revealedBy.some((rule) =>
-    rule.kind === 'nodeUnlocked' ? view.isUnlocked(rule.node) : view.isItemDiscovered(rule.item),
+    rule.kind === 'nodeUnlocked'
+      ? view.isUnlocked(rule.node)
+      : rule.kind === 'itemDiscovered'
+        ? view.isItemDiscovered(rule.item)
+        : (view.isTestPassed?.(rule.test) ?? false),
   );
 }
 

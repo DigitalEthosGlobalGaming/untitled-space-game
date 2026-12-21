@@ -1,5 +1,6 @@
 // Small local types for the salvage sim. Shaped so they can be swapped for content-registry types
 // (src/content/) later: string ids for defs/tables/items, numeric ids for entities.
+import { hypot } from '../../core/dmath.ts';
 import type { BodyShape } from '../physics/physicsWorld.ts';
 
 export type Rng = () => number;
@@ -71,11 +72,17 @@ export interface DebrisInstance {
   driftVz: number;
   /** Passes over station platforms (held by a beam, or still overlapping a tile built under it). */
   ghost: boolean;
+  /** Flies straight at its target (storm debris): never steers around platforms. */
+  direct?: boolean;
+  /** Ticks left of a hand tug (tug.ts); absent = not being tugged. */
+  tug?: number;
+  /** Glinting debris (glint.ts): what the Core gets on top of the loot. Collectors ignore the piece. */
+  prize?: LootDrop;
 }
 
 /** Bounding radius of a shape on the play plane. */
 export function shapeRadius(shape: BodyShape): number {
-  return shape.kind === 'ball' ? shape.radius : Math.hypot(shape.halfX, shape.halfZ);
+  return shape.kind === 'ball' ? shape.radius : hypot(shape.halfX, shape.halfZ);
 }
 
 export type BeamBreakReason = 'range' | 'overload' | 'destroyed';
@@ -93,6 +100,8 @@ export type SalvageEvent =
       quality: CatchQuality;
       impactSpeed: number;
       loot: LootDrop[];
+      /** The glinting piece's prize, if it had one. */
+      prize?: LootDrop;
     }
   | {
       type: 'exploded';

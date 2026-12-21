@@ -10,6 +10,12 @@
  * - Deconstruction marks a tile or building. A drone in reach removes it and drops
  *   floor(cost × refund) as a pile on the tile it stands on. Walls/doors leave a platform;
  *   platforms leave vacuum.
+ * - Platforms (T111) can be deconstructed (above) or destroyed at once ('build.destroyTile': no
+ *   refund), except platforms of the starting station (`startArea`). Only a bare platform: a
+ *   building or blueprint on it blocks both (remove those first). Piles on it move to the nearest
+ *   platform; a drone standing on it hops to the nearest platform (DroneSystem.unstick), or is blown
+ *   out as a lost drone when there is none in reach (BreachSystem). Rooms, paths,
+ *   power and colliders follow the grid change like any other tile edit.
  * - A door blueprint may sit on a built wall: the wall stands until a drone builds the door, which
  *   removes the wall and refunds it like deconstruction (one job, build time + wall removal time).
  *   Cancelling the blueprint leaves the wall intact.
@@ -113,6 +119,8 @@ declare module '../../core/events' {
     'construction.completed': { def: string; eid: number; tx: number; ty: number; x: number; z: number };
     'construction.cancelled': { def: string; tx: number; ty: number; x: number; z: number };
     'construction.deconstructed': { def: string; x: number; z: number; refund: ItemQty[] };
+    /** A platform was destroyed outright ('build.destroyTile', no refund). */
+    'construction.destroyed': { def: string; tx: number; ty: number; x: number; z: number };
   }
 }
 
@@ -140,10 +148,12 @@ declare module '../../net/commands' {
      * given change (`filter: null` = any item, 'none' = nothing).
      */
     'build.configureSite': { site: number; settings: { filter?: string | null; priority?: number } };
+    /** Destroy a bare platform now (T111): it becomes vacuum, nothing is refunded. */
+    'build.destroyTile': { x: number; y: number };
   }
 }
 
-const TILE_KIND: Record<string, TileKind> = { floor: TileKind.Floor, wall: TileKind.Wall, door: TileKind.Door };
+const TILE_KIND: Record<string, TileKind> = { floor: TileKind.Floor, wall: TileKind.Wall, door: TileKind.Door, airlock: TileKind.Airlock };
 
 export interface ConstructionOptions {
   sim: Sim;
@@ -152,6 +162,11 @@ export interface ConstructionOptions {
   tuning: ConstructionTuning;
   /** A site was paused: call off deliveries on their way to it. */
   cancelDeliveries?: (site: number) => void;
+  /**
+   * The starting station's footprint (tile rect): its platforms can't be deconstructed or
+   * destroyed. Derived from the game config, so it needs no save data.
+   */
+  startArea?: Footprint;
 }
 
 export class Construction {
@@ -165,6 +180,7 @@ export class Construction {
   private readonly pausedSites = new Set<number>();
   private readonly settingsBySite = new Map<number, SiteSettings>();
   private readonly cancelDeliveries: (site: number) => void;
+  private readonly startArea: Footprint | null;
   private damagedCache: { grid: TileGrid | null; version: number; tiles: number[] } = { grid: null, version: -1, tiles: [] };
 
   constructor(o: ConstructionOptions) {
@@ -173,6 +189,7 @@ export class Construction {
     this.coreEid = o.coreEid;
     this.tuning = o.tuning;
     this.cancelDeliveries = o.cancelDeliveries ?? (() => {});
+    this.startArea = o.startArea ? { ...o.startArea } : null;
   }
 
   private get grid(): TileGrid {
@@ -246,9 +263,10 @@ export class Construction {
     return Math.max(0.1, this.siteDef(eid).buildTime + extra);
   }
 
-  /** A door blueprint standing on a built wall (completing it replaces the wall). */
+  /** A door / airlock blueprint standing on a built wall (completing it replaces the wall). */
   replacesWall(eid: number): boolean {
-    if (this.siteDef(eid).tile !== 'door') return false;
+    const kind = this.siteDef(eid).tile;
+    if (kind !== 'door' && kind !== 'airlock') return false;
     const fp = this.siteFootprint(eid);
     return this.grid.kinds[this.grid.index(fp.x, fp.y)] === TileKind.Wall;
   }
@@ -272,6 +290,7 @@ export class Construction {
     if (k === TileKind.Floor) return reg.tryGet('platform');
     if (k === TileKind.Wall) return reg.tryGet('wall');
     if (k === TileKind.Door) return reg.tryGet('door');
+    if (k === TileKind.Airlock) return reg.tryGet('airlock');
     return undefined;
   }
 
@@ -328,7 +347,7 @@ export class Construction {
     if (def.tile) {
       const k = g.kinds[i];
       if (def.tile === 'floor' && k !== TileKind.Vacuum) return fail('needs open space');
-      const overWall = def.tile === 'door' && k === TileKind.Wall;
+      const overWall = (def.tile === 'door' || def.tile === 'airlock') && k === TileKind.Wall;
       if (def.tile !== 'floor' && !overWall && k !== TileKind.Vacuum && k !== TileKind.Floor) return fail('needs platform or space');
       if (!g.isBuildableFromCore(i, core) && !this.touchesPending(i, pending)) return fail('must connect to the station');
       return { ok: true };
@@ -547,7 +566,42 @@ export class Construction {
     const g = this.grid;
     const k = g.kinds[i];
     if (k === TileKind.Wall || k === TileKind.Door) return true;
-    return k === TileKind.Floor && g.buildingAt[i] === NO_BUILDING && !this.siteByTile.has(i);
+    return this.platformRemovable(i) === undefined;
+  }
+
+  /** Is this tile part of the starting station (its platforms are permanent)? */
+  isStartTile(i: number): boolean {
+    const a = this.startArea;
+    if (!a) return false;
+    const g = this.grid;
+    const x = g.xOf(i);
+    const y = g.yOf(i);
+    return x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h;
+  }
+
+  /** Why a platform can't be deconstructed / destroyed, or undefined if it can. */
+  platformRemovable(i: number): string | undefined {
+    const g = this.grid;
+    if (i < 0 || i >= g.size || g.kinds[i] !== TileKind.Floor) return 'not a platform';
+    if (this.isStartTile(i)) return 'part of the starting station';
+    if (g.buildingAt[i] !== NO_BUILDING) return 'a building stands on it';
+    if (this.siteByTile.has(i)) return 'a blueprint is on it';
+    return undefined;
+  }
+
+  /** Destroy a bare platform now (no refund). Returns an error string, or undefined. */
+  destroyPlatform(x: number, y: number): string | undefined {
+    const g = this.grid;
+    if (!g.inBounds(x, y)) return 'out of bounds';
+    const i = g.index(x, y);
+    const why = this.platformRemovable(i);
+    if (why) return why;
+    this.tileMarks.delete(i);
+    g.setKind(i, TileKind.Vacuum);
+    this.relocatePiles({ x, y, w: 1, h: 1 });
+    const st = this.station();
+    this.sim.events.emit('construction.destroyed', { def: 'platform', tx: x, ty: y, x: st.tileCenterX(x), z: st.tileCenterZ(y) });
+    return undefined;
   }
 
   // ------------------------------------------------------------------ completion (called by drones)
@@ -757,6 +811,7 @@ export class Construction {
     });
     c.register('build.setSitePaused', (d) => this.setSitePaused(d.site, !!d.paused));
     c.register('build.configureSite', (d) => this.configureSite(d.site, d.settings));
+    c.register('build.destroyTile', (d) => this.destroyPlatform(d.x, d.y));
   }
 
   getState(): ConstructionState {

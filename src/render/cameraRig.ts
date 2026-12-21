@@ -6,6 +6,11 @@
  *
  * Public API for other render code: `yaw` (current, radians; 0 = looking towards -z),
  * `yawTarget`, `rotateStep`, `rotateBy`, `snapRotation`, `resetRotation`, `panView`.
+ *
+ * Pan limits: `bounds` clamps the view centre; `keepOut` additionally keeps world x lines out of
+ * view (the debris spawn line, T89). It is applied to the target from the view's actual ground
+ * footprint (its four corner rays at the current zoom and rotation), so zooming out or rotating
+ * near the edge glides the view inward with the normal follow damping instead of snapping.
  */
 import * as THREE from 'three';
 
@@ -14,6 +19,13 @@ export interface CameraBounds {
   maxX: number;
   minZ: number;
   maxZ: number;
+}
+
+export interface CameraPose {
+  x: number;
+  z: number;
+  distance: number;
+  yaw: number;
 }
 
 export class CameraRig {
@@ -29,6 +41,8 @@ export class CameraRig {
   traumaDecay = 1.4;
   shakeStrength = 1;
   bounds: CameraBounds = { minX: -40, maxX: 40, minZ: -32, maxZ: 32 };
+  /** World x range the view may show (anything left of minX / right of maxX stays off-screen). */
+  keepOut = { minX: -Infinity, maxX: Infinity };
   rotateRate = 10;
 
   private readonly shakeBudgets = new Map<string, { left: number; perSecond: number; burst: number }>();
@@ -45,10 +59,27 @@ export class CameraRig {
   private readonly tmp = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly up = new THREE.Vector3();
+  private readonly corner = new THREE.Vector3();
+  private readonly q = new THREE.Quaternion();
+  private readonly euler = new THREE.Euler();
+  private readonly extent = { min: 0, max: 0 };
 
   constructor() {
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.5, 3000);
     this.apply(new THREE.Vector3());
+  }
+
+  /** Where the camera is heading, to put another rig in the same place. */
+  get pose(): CameraPose {
+    return { x: this.focusTarget.x, z: this.focusTarget.z, distance: this.distanceTarget, yaw: this.yawGoal };
+  }
+
+  /** Jump there (the bounds apply from the next update). */
+  set pose(p: CameraPose) {
+    this.focusTarget.set(p.x, 0, p.z);
+    this.focus.copy(this.focusTarget);
+    this.distance = this.distanceTarget = p.distance;
+    this.yawNow = this.yawGoal = p.yaw;
   }
 
   get zoomDistance(): number {
@@ -106,6 +137,12 @@ export class CameraRig {
     this.clamp();
   }
 
+  /** Glide the view centre to a point on the play plane (kept inside the bounds). */
+  moveTo(x: number, z: number): void {
+    this.focusTarget.set(x, 0, z);
+    this.clamp();
+  }
+
   /** Zoom by wheel steps (positive = out). */
   zoomBy(steps: number): void {
     this.distanceTarget = THREE.MathUtils.clamp(this.distanceTarget * Math.pow(1.12, steps), this.minDistance, this.maxDistance);
@@ -133,6 +170,8 @@ export class CameraRig {
   }
 
   update(dt: number): void {
+    // Zoom and rotation change how far the view reaches: keep the target inside the limits.
+    this.clamp();
     const kf = 1 - Math.exp(-this.followRate * dt);
     const kz = 1 - Math.exp(-this.zoomRate * dt);
     this.focus.lerp(this.focusTarget, kf);
@@ -188,7 +227,50 @@ export class CameraRig {
 
   private clamp(): void {
     const b = this.bounds;
-    this.focusTarget.x = THREE.MathUtils.clamp(this.focusTarget.x, b.minX, b.maxX);
+    let x = THREE.MathUtils.clamp(this.focusTarget.x, b.minX, b.maxX);
     this.focusTarget.z = THREE.MathUtils.clamp(this.focusTarget.z, b.minZ, b.maxZ);
+    const k = this.keepOut;
+    if (Number.isFinite(k.minX) || Number.isFinite(k.maxX)) {
+      // The widest of the current and target zoom / rotation, so nothing peeks in mid-tween.
+      const d = Math.max(this.distance, this.distanceTarget);
+      let lo = -Infinity;
+      let hi = Infinity;
+      for (const yaw of [this.yawNow, this.yawGoal]) {
+        const e = this.groundExtentX(d, yaw);
+        lo = Math.max(lo, k.minX - e.min);
+        hi = Math.min(hi, k.maxX - e.max);
+      }
+      // Both sides can't fit (far zoom on a narrow range): centre between them.
+      x = lo > hi ? (lo + hi) / 2 : THREE.MathUtils.clamp(x, lo, hi);
+    }
+    this.focusTarget.x = x;
+  }
+
+  /**
+   * World-x reach of the view's ground footprint relative to the view centre (min <= 0 <= max),
+   * at a zoom distance and yaw. The footprint is the quad where the four corner rays meet y = 0,
+   * so its x extremes are at the corners.
+   */
+  private groundExtentX(distance: number, yaw: number): { min: number; max: number } {
+    const c = this.camera;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(c.fov / 2));
+    const tanH = tanV * c.aspect;
+    this.q.setFromEuler(this.euler.set(-this.pitch, yaw, 0, 'YXZ'));
+    const flat = Math.cos(this.pitch) * distance;
+    const ox = Math.sin(yaw) * flat;
+    const oy = Math.sin(this.pitch) * distance;
+    const e = this.extent;
+    e.min = 0;
+    e.max = 0;
+    for (const u of [-1, 1])
+      for (const v of [-1, 1]) {
+        const dir = this.corner.set(u * tanH, v * tanV, -1).applyQuaternion(this.q);
+        // A corner at or above the horizon reaches "very far" (never at this pitch and FOV).
+        const t = dir.y < -1e-3 ? oy / -dir.y : 1e4;
+        const x = ox + dir.x * t;
+        e.min = Math.min(e.min, x);
+        e.max = Math.max(e.max, x);
+      }
+    return e;
   }
 }

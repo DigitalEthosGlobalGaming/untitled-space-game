@@ -48,6 +48,8 @@ export interface BeamDraw {
   /** Gentle pull: calmer, thinner. */
   gentle: boolean;
   width?: number;
+  /** Brightness multiplier (default 1). */
+  level?: number;
 }
 
 const CALM = new THREE.Color(0.25, 0.85, 1.0);
@@ -102,7 +104,7 @@ export class Beams {
     let intensity = (b.gentle ? 2.4 : 3.2) + strainK * 1.5;
     if (b.overload > 0.15) intensity *= 0.45 + 0.55 * (Math.random() < 0.5 + 0.4 * (1 - b.overload) ? 1 : 0.15);
     mat.uniforms.uColor.value.copy(this.color);
-    mat.uniforms.uIntensity.value = intensity;
+    mat.uniforms.uIntensity.value = intensity * (b.level ?? 1);
     mat.uniforms.uTime.value = time;
     mat.uniforms.uStrain.value = strainK + b.overload;
     mat.uniforms.uLength.value = len;

@@ -8,9 +8,11 @@ import type {
   EventDef,
   ItemDef,
   LootTableDef,
+  QuotaDef,
   RecipeDef,
   ResearchDef,
   RobotDef,
+  TestDef,
 } from './types';
 
 type Opt<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
@@ -69,4 +71,12 @@ export function defineResearch(
 
 export function defineEvent(d: Opt<EventDef, 'minTick' | 'cooldownTicks' | 'tags' | 'params'>): EventDef {
   return { minTick: 0, cooldownTicks: 0, tags: [], params: {}, ...d };
+}
+
+export function defineTest(d: Opt<TestDef, 'reward'>): TestDef {
+  return { reward: {}, ...d };
+}
+
+export function defineQuota(d: Opt<QuotaDef, 'reward'>): QuotaDef {
+  return { reward: {}, ...d };
 }

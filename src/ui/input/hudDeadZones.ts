@@ -31,6 +31,7 @@ export class HudDeadZones {
   private rects: Rect[] = [];
   private dirty = true;
   private stamp = -Infinity;
+  private readonly listeners = new AbortController();
   private readonly ro: ResizeObserver | null;
   private readonly elements: () => readonly HTMLElement[];
   private readonly now: () => number;
@@ -42,9 +43,14 @@ export class HudDeadZones {
     this.margin = margin;
     this.now = now;
     const mark = () => (this.dirty = true);
-    window.addEventListener('resize', mark);
+    window.addEventListener('resize', mark, { signal: this.listeners.signal });
     this.ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(mark) : null;
     if (this.ro) for (const el of elements()) this.ro.observe(el);
+  }
+
+  dispose(): void {
+    this.listeners.abort();
+    this.ro?.disconnect();
   }
 
   /** Force a refresh on the next query (call after a known layout change). */
