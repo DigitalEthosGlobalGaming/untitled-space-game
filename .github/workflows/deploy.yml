@@ -25,15 +25,14 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}.git"
           git fetch --depth 1 -q origin "${{ github.sha }}"
           git checkout -q FETCH_HEAD
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

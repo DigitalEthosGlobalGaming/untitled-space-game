@@ -22,6 +22,7 @@
   "ignorePatterns": [
     "dist/**",
     "public/**",
-    "node_modules/**"
+    "node_modules/**",
+    ".claude/**"
   ]
 }

@@ -23,7 +23,7 @@ function makeStress(size: number, seed = 'stress-test'): Game {
 
 describe('stress station', () => {
   it('generates a large busy station and runs within a time budget', () => {
-    // STRESS_SIZE=64 npx vitest run src/game/stress.test.ts to profile a bigger station.
+    // STRESS_SIZE=64 bun test src/game/stress.test.ts to profile a bigger station.
     const size = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.STRESS_SIZE ?? 40);
     const g = makeStress(size);
     const t0 = performance.now();

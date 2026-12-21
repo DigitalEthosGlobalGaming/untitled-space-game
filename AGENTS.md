@@ -4,8 +4,8 @@ Browser space-station management game: TypeScript, Vite, three.js, Rapier, bitEC
 
 ## Workflow
 
-- **Do not run `npm run build` after changes.** The user runs builds and writes the release notes. Only build when the user asks.
-- Verify changes with `npm run check` (oxlint, `tsc --noEmit`, vitest). For small changes, a targeted run is fine: `npx vitest run src/sim/<area>`.
+- **Do not run `bun run build` after changes.** The user runs builds and writes the release notes. Only build when the user asks.
+- Verify changes with `bun run check` (`bun lint`, `bun check`, `bun test`). For small changes, a targeted run is fine: `bun test src/sim/<area>`.
 - Don't commit or push unless the user asks. The repo uses SHA-256 objects (`git init --object-format=sha256`); CI checks out with plain git for that reason.
 - The user play-tests in the browser. Don't drive the browser to smoke-test unless asked. If a dev server is needed, don't kill vite processes you didn't start; other projects run on this machine.
 
