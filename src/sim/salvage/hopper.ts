@@ -16,6 +16,14 @@ export interface Hopper {
   yieldMultiplier: number;
   /** Add each target's bounding radius to `radius` (ring hoppers around a hull). */
   addTargetRadius: boolean;
+  /** A disabled hopper catches nothing (e.g. an unpowered collector's catch zone). */
+  disabled: boolean;
+  /**
+   * Collector zones: a piece a beam is pulling to this hopper is caught the moment it touches the
+   * zone (its edge overlaps the radius), at any speed. Entry speed still sets quality. Pieces
+   * nobody is beaming here use the normal rule (inside and slowed down).
+   */
+  instant: boolean;
 }
 
 export interface HopperConfig {
@@ -24,6 +32,7 @@ export interface HopperConfig {
   radius: number;
   yieldMultiplier?: number;
   addTargetRadius?: boolean;
+  instant?: boolean;
 }
 
 export function catchQuality(impactSpeed: number, t: SalvageTuning): CatchQuality {
@@ -67,6 +76,8 @@ export class HopperSystem {
       radius: cfg.radius,
       yieldMultiplier: cfg.yieldMultiplier ?? 1,
       addTargetRadius: cfg.addTargetRadius ?? false,
+      disabled: false,
+      instant: cfg.instant ?? false,
     };
     this.hoppers.push(h);
     return h.id;
@@ -79,7 +90,7 @@ export class HopperSystem {
   setState(s: { nextId: number; hoppers: Hopper[] }): void {
     this.nextId = s.nextId;
     this.hoppers.length = 0;
-    for (const h of s.hoppers) this.hoppers.push({ ...h });
+    for (const h of s.hoppers) this.hoppers.push({ ...h, disabled: h.disabled ?? false, instant: h.instant ?? false });
   }
 
   getHopper(id: number): Hopper | undefined {
@@ -89,6 +100,13 @@ export class HopperSystem {
   removeHopper(id: number): void {
     const i = this.hoppers.findIndex((h) => h.id === id);
     if (i >= 0) this.hoppers.splice(i, 1);
+  }
+
+  /** Whether a beam is pulling this piece to this hopper's point (a collector's own, or the Core redirected). */
+  private beamedTo(id: number, h: Hopper): boolean {
+    const lock = this.tractor.locks.get(id);
+    const lead = lock ? this.tractor.getEmitter(lock.emitterIds[0]!) : undefined;
+    return !!lead && lead.hopperX === h.x && lead.hopperZ === h.z;
   }
 
   /** Run after physics.step. */
@@ -103,13 +121,33 @@ export class HopperSystem {
       const d = list[i];
       const o = this.physics.slotOf(d.id) * STATE_STRIDE;
       const x = s[o], z = s[o + 1], vx = s[o + 3], vz = s[o + 4];
+      // The zone a beam is pulling this piece to wins: it catches on contact, at any speed. Only
+      // otherwise does the first zone the piece is inside apply (the Core's ring is large and
+      // overlaps nearby collectors' zones, so it must not shadow them).
+      // A piece being pulled to a collector belongs to that collector: no other zone takes it.
       let inside: Hopper | null = null;
+      let beamed = false;
+      let claimed = false;
       for (const h of this.hoppers) {
+        if (h.disabled || !h.instant || !this.beamedTo(d.id, h)) continue;
+        claimed = true;
         const dx = x - h.x, dz = z - h.z;
-        const r = h.addTargetRadius ? h.radius + shapeRadius(d.def.shape) : h.radius;
+        const r = h.radius + shapeRadius(d.def.shape);
         if (dx * dx + dz * dz <= r * r) {
           inside = h;
-          break;
+          beamed = true;
+        }
+        break;
+      }
+      if (!inside && !claimed) {
+        for (const h of this.hoppers) {
+          if (h.disabled) continue;
+          const dx = x - h.x, dz = z - h.z;
+          const r = h.addTargetRadius ? h.radius + shapeRadius(d.def.shape) : h.radius;
+          if (dx * dx + dz * dz <= r * r) {
+            inside = h;
+            break;
+          }
         }
       }
       if (!inside) {
@@ -119,7 +157,7 @@ export class HopperSystem {
       const v2 = vx * vx + vz * vz;
       const speed = Math.sqrt(v2);
       if (!(d.hopperEntrySpeed >= speed)) d.hopperEntrySpeed = speed; // NaN-safe max
-      if (v2 > cap2) continue;
+      if (v2 > cap2 && !beamed) continue;
 
       const impactSpeed = d.hopperEntrySpeed;
       const quality = catchQuality(impactSpeed, t);

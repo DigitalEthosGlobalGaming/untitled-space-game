@@ -25,6 +25,9 @@ export const SALVAGE_TUNING = {
   beamRampStartForce: 1,
   /** Seconds for unheld debris to ease back to its stream velocity. 0 = off (pure inertia). */
   driftReturnTime: 0,
+  /** Free debris whose drift would carry it into a station platform within this many metres
+   *  (beyond its own radius) steers sideways along the platform edge (needs driftReturnTime > 0). */
+  stationDeflectLookahead: 1,
   /** Damping of target spin while beamed (fraction of angular velocity removed per second). */
   beamSpinDamping: 1.5,
   /** Auto-array emitters re-evaluate targets every N ticks. */
@@ -43,6 +46,14 @@ export const SALVAGE_TUNING = {
   cleanCatchBonus: 1.5,
   /** Loot quantity multiplier for rough catches. */
   roughCatchMultiplier: 1.0,
+
+  // --- structure strikes ---------------------------------------------------
+  /** 1: debris that hits station structure (hull walls, or a platform tile with a building) is
+   *  wrecked: removed with no loot. 0: it bounces off as before. */
+  wreckOnStructureHit: 1,
+  /** Contact slack (m) beyond a piece's bounding radius when testing it against building tiles
+   *  (platforms are solid, so free debris only ever touches their edge). */
+  structureContactMargin: 0.05,
 
   // --- debris stream --------------------------------------------------------
   /** Extra margin outside play bounds before debris despawns. */

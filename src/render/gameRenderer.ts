@@ -7,21 +7,45 @@ import type { Game } from '../game/game';
 import { Backdrop } from './backdrop';
 import { CameraRig } from './cameraRig';
 import { Beams } from './effects/beams';
+import { DashLines } from './effects/dashLines';
 import { Flashes, glowTexture } from './effects/flashes';
+import { HighlightBoxes, type BoxSpec } from './effects/highlightBoxes';
 import { ItemFlyers } from './effects/itemFlyers';
 import { Particles } from './effects/particles';
 import { Ring } from './effects/rings';
 import { ITEM_COLORS } from './itemIcons';
 import { RenderContext } from './renderContext';
+import { BuildingsView } from './views/buildingsView';
 import { DebrisView } from './views/debrisView';
+import { DroneView } from './views/droneView';
+import { CollectorRanges, collectorZones, type CollectorZone } from './views/collectorRanges';
+import { OverlayView } from './views/overlayView';
 import { StationView } from './views/stationView';
 
 const CYAN = 0x5fe3ff;
 const GOLD = 0xffd66b;
 const ORANGE = 0xff7a2a;
+/** Hovered debris no beam can reach. */
+const OUT_OF_REACH = 0xff3b30;
+/** Drone hover / selection outline: soft (under 1, so it doesn't bloom over the small model). */
+const DRONE_HOVER = new THREE.Color(0.3, 0.7, 0.85);
+const DRONE_SELECT = new THREE.Color(0.45, 0.95, 1.1);
 
 /** Feedback tiers (see .claude/skills/game-feel). Trauma per tier. */
 export const TRAUMA = { small: 0.15, medium: 0.35, large: 0.75 } as const;
+/**
+ * Shake limits for repeating sources (T87), per channel: `burst` trauma at most at once, refilled
+ * at `perSecond`. Hull hits also skip tiny scrapes and repeat hits on the same tile.
+ */
+const SHAKE_LIMIT = {
+  hull: { perSecond: 0.3, burst: 0.7 },
+  explosion: { perSecond: 0.6, burst: 1 },
+  catch: { perSecond: 0.5, burst: 0.8 },
+} as const;
+/** Hull damage below this (non-destroying) gives no shake. */
+const HULL_SHAKE_MIN_DAMAGE = 3;
+/** Seconds before the same tile can shake the camera again (unless it is destroyed). */
+const HULL_SHAKE_TILE_COOLDOWN = 0.6;
 
 class Markers {
   private readonly pool: THREE.Sprite[] = [];
@@ -58,12 +82,25 @@ export class GameRenderer {
   readonly ctx: RenderContext;
   readonly station: StationView;
   readonly debris: DebrisView;
+  readonly buildings: BuildingsView;
+  readonly drones: DroneView;
   readonly flyers: ItemFlyers;
   readonly particles: Particles;
   readonly flashes: Flashes;
+  readonly overlay: OverlayView;
+  /** Hover / selection outline over buildings, blueprints and piles (set by the controller on change). */
+  readonly focusBoxes: HighlightBoxes;
+  /** Deconstruct tool preview (set by the placement tool). */
+  readonly previewBoxes: HighlightBoxes;
 
   /** Set by the player controller each frame. */
   hoverId: number | null = null;
+  /** Drone under the cursor / selected drone (ringed). */
+  hoverDrone: number | null = null;
+  selectedDrone: number | null = null;
+  /** Hovered / selected building (set by the controller): a collector shows its range + catch zone. */
+  hoverBuilding: number | null = null;
+  selectedBuilding: number | null = null;
   hintId: number | null = null;
   /** Reduce-flash accessibility toggle. */
   reduceFlash = false;
@@ -76,10 +113,21 @@ export class GameRenderer {
   private readonly lockRing: Ring;
   private readonly hintRing: Ring;
   private readonly halo: Ring;
+  /** Drone hover / selection: a soft outline (drones are small; a building-strength box swamps them). */
+  private readonly droneBoxes: HighlightBoxes;
+  private readonly droneBoxList: BoxSpec[] = [];
   readonly rangeRing: Ring;
+  private readonly focusRanges: CollectorRanges;
+  /** Out-of-reach debris guide line (hover). */
+  private readonly guideLines: DashLines;
+  private readonly reach = { inRange: true, x: 0, z: 0 };
+  private readonly focusZones: CollectorZone[] = [];
   private time = 0;
+  /** Render time each tile last shook the camera (hull hit cooldown). */
+  private readonly hullShakeAt = new Map<number, number>();
   private haloFlash = 0;
   private pauseK = 0;
+  private heldAlpha = 1;
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
   private readonly c = new THREE.Color();
@@ -97,6 +145,8 @@ export class GameRenderer {
     this.beams = new Beams(scene);
     this.particles = new Particles(scene);
     this.flashes = new Flashes(scene);
+    this.buildings = new BuildingsView(scene, game);
+    this.drones = new DroneView(scene, game, this.particles);
     this.flyers = new ItemFlyers(scene);
     this.markers = new Markers(scene);
     this.hoverRing = new Ring(scene, 6, 0.1);
@@ -104,6 +154,13 @@ export class GameRenderer {
     this.hintRing = new Ring(scene, 0, 0.12);
     this.halo = new Ring(scene, 48, 0.03);
     this.rangeRing = new Ring(scene, 64, 0.012);
+    this.droneBoxes = new HighlightBoxes(scene, 4, { fill: 0.025, edge: 0.5, pulseSpeed: 3, pulseDepth: 0.2 });
+    this.focusBoxes = new HighlightBoxes(scene, 4, { fill: 0.08, edge: 0.75, pulseSpeed: 4, pulseDepth: 0.3 });
+    this.previewBoxes = new HighlightBoxes(scene, 512, { fill: 0.26, edge: 1, pulseSpeed: 6, pulseDepth: 0.25, renderOrder: 4 });
+    this.overlay = new OverlayView(scene, game);
+    this.focusRanges = new CollectorRanges(scene);
+    this.guideLines = new DashLines(scene, 6);
+    this.station.dronePoses = this.drones.poses;
     this.particles.setViewportHeight(window.innerHeight);
     window.addEventListener('resize', () => this.particles.setViewportHeight(window.innerHeight));
     this.flyers.onArrive = () => this.station.squashCore(0.35);
@@ -111,7 +168,7 @@ export class GameRenderer {
   }
 
   async load(): Promise<void> {
-    await Promise.all([this.station.load(), this.debris.preload()]);
+    await Promise.all([this.station.load(), this.debris.preload(), this.buildings.load(), this.drones.load()]);
   }
 
   dispose(): void {
@@ -153,10 +210,21 @@ export class GameRenderer {
           if (col)
             this.particles.burst(e.x, 0.5, e.z, { count: 3, color: col, intensity: 2, speed: [1, 2.5], life: [0.3, 0.6], size: [0.1, 0.16] });
         }
-        this.flyers.launch(e.x, e.z, e.loot);
-        this.station.squashCore(wreck ? 1 : 0.6);
-        this.haloFlash = Math.min(1.5, this.haloFlash + (wreck ? 1.5 : 0.8));
-        this.rig.addTrauma(wreck ? TRAUMA.large : clean ? 0.06 : TRAUMA.small);
+        // A collector keeps its catch: the icons fly into it, and the Core doesn't react.
+        const zone = e.byCollector ? this.game.collectorZones().find((z) => z.eid === e.catcher) : undefined;
+        this.flyers.launch(e.x, e.z, e.loot, zone ? { x: zone.x, z: zone.z } : undefined);
+        if (!zone) {
+          this.station.squashCore(wreck ? 1 : 0.6);
+          this.haloFlash = Math.min(1.5, this.haloFlash + (wreck ? 1.5 : 0.8));
+        }
+        this.shake('catch', wreck ? TRAUMA.large : clean ? 0.06 : TRAUMA.small);
+      }),
+      // Debris that hit a structure breaks up: a small grey puff and a spark (no loot).
+      ev.on('salvage.wrecked', (e) => {
+        const r = Math.max(0.5, e.radius);
+        this.flashes.spawn(e.x, 0.5, e.z, ORANGE, r * 0.8, 0.25, this.flashI(2), 1.5);
+        this.particles.burst(e.x, 0.4, e.z, { count: 14, color: 0x8a8580, intensity: 0.6, speed: [1, 3], life: [0.5, 1.1], size: [0.15, 0.35], drag: 1.5 });
+        this.particles.burst(e.x, 0.4, e.z, { count: 8, color: ORANGE, intensity: 3, speed: [2, 5], life: [0.15, 0.35], size: [0.06, 0.12] });
       }),
       ev.on('salvage.exploded', (e) => {
         this.flashes.spawn(e.x, 0.6, e.z, ORANGE, e.radius * 1.2, 0.5, this.flashI(3.5), 1.7);
@@ -171,7 +239,7 @@ export class GameRenderer {
           drag: 2.2,
         });
         this.particles.burst(e.x, 0.4, e.z, { count: 25, color: 0x8a8580, intensity: 0.6, speed: [1, 4], life: [0.8, 1.6], size: [0.3, 0.6], drag: 1.2 });
-        this.rig.addTrauma(TRAUMA.large);
+        this.shake('explosion', TRAUMA.large);
       }),
       ev.on('salvage.beamBroken', (e) => {
         if (Number.isNaN(e.x) || e.reason === 'destroyed') return;
@@ -205,21 +273,67 @@ export class GameRenderer {
           this.flashes.spawn(e.x, 0.6, e.z, ORANGE, 3.5, 0.4, this.flashI(5));
           this.particles.burst(e.x, 0.5, e.z, { count: 20, color: 0x9aa3ad, intensity: 0.8, speed: [1, 4], life: [0.6, 1.4], size: [0.12, 0.25] });
         }
-        this.rig.addTrauma(e.destroyed ? TRAUMA.large * 0.8 : big ? TRAUMA.medium : TRAUMA.small);
+        this.hullShake(e.tile, e.amount, e.destroyed, e.destroyed ? TRAUMA.large * 0.8 : big ? TRAUMA.medium : TRAUMA.small);
       }),
-      ev.on('building.placed', (e) => {
-        const st = this.game.station;
-        const x = st.tileCenterX(e.tx);
-        const z = st.tileCenterZ(e.ty);
-        this.particles.burst(x, 0.2, z, { count: 24, color: CYAN, intensity: 2.5, speed: [1, 3.5], life: [0.3, 0.7], size: [0.08, 0.18] });
-        this.flashes.spawn(x, 0.5, z, CYAN, 2, 0.35, this.flashI(3));
-        this.rig.addTrauma(TRAUMA.small);
+      ev.on('construction.completed', (e) => {
+        const tile = !!this.game.sim.registry.buildings.tryGet(e.def)?.tile;
+        this.particles.burst(e.x, 0.2, e.z, {
+          count: tile ? 8 : 24,
+          color: CYAN,
+          intensity: 2.5,
+          speed: [1, 3.5],
+          life: [0.3, 0.7],
+          size: [0.08, 0.18],
+        });
+        this.flashes.spawn(e.x, 0.5, e.z, CYAN, tile ? 1.1 : 2, 0.3, this.flashI(tile ? 1.5 : 3));
+        if (!tile) this.rig.addTrauma(TRAUMA.small * 0.6);
+      }),
+      ev.on('construction.deconstructed', (e) => {
+        this.particles.burst(e.x, 0.3, e.z, { count: 16, color: ORANGE, intensity: 2.5, speed: [1, 3], life: [0.3, 0.6], size: [0.06, 0.14] });
+        this.particles.burst(e.x, 0.3, e.z, { count: 10, color: 0x9aa3ad, intensity: 0.6, speed: [0.5, 2], life: [0.6, 1.2], size: [0.15, 0.3] });
+      }),
+      ev.on('drone.fabricated', (e) => {
+        this.flashes.spawn(e.x, 0.4, e.z, CYAN, 1.8, 0.4, this.flashI(3));
+        this.particles.burst(e.x, 0.3, e.z, { count: 20, color: CYAN, intensity: 3, speed: [1, 3], life: [0.3, 0.6], size: [0.06, 0.14] });
+        this.station.squashCore(0.4);
+      }),
+      ev.on('drone.dropoff', (e) => {
+        const col = ITEM_COLORS[e.item];
+        if (col) this.particles.burst(e.x, 0.4, e.z, { count: 4, color: col, intensity: 2, speed: [0.4, 1.2], life: [0.2, 0.4], size: [0.06, 0.1] });
+      }),
+      ev.on('inventory.overflow', (e) => {
+        // Excess loot fizzles at the Core: a red-grey spark puff per lost item.
+        for (const l of e.lost) {
+          const col = ITEM_COLORS[l.item] ?? '#9aa3ad';
+          this.particles.burst(e.x, 1.2, e.z, { count: Math.min(14, 3 + l.qty * 2), color: col, intensity: 1.4, speed: [1.5, 3.5], life: [0.4, 0.8], size: [0.06, 0.12], lift: 1.2, drag: 3 });
+        }
+        this.particles.burst(e.x, 1.2, e.z, { count: 12, color: 0xff4a3a, intensity: 2.2, speed: [2, 4], life: [0.15, 0.35], size: [0.05, 0.1], drag: 4 });
+        this.flashes.spawn(e.x, 1.2, e.z, 0xff4a3a, 1.2, 0.25, this.flashI(2));
       }),
     );
   }
 
   private flashI(i: number): number {
     return this.reduceFlash ? i * 0.35 : i;
+  }
+
+  /** Shake from a repeating source, through its channel's budget (SHAKE_LIMIT). */
+  private shake(channel: keyof typeof SHAKE_LIMIT, amount: number): void {
+    const l = SHAKE_LIMIT[channel];
+    this.rig.addTraumaLimited(channel, amount, l.perSecond, l.burst);
+  }
+
+  /** Hull hit shake: tiny scrapes and repeat hits on one tile don't add up (debris stuck on a wall). */
+  private hullShake(tile: number, damage: number, destroyed: boolean, amount: number): void {
+    if (!destroyed) {
+      if (damage < HULL_SHAKE_MIN_DAMAGE) return;
+      const last = this.hullShakeAt.get(tile);
+      if (last !== undefined && this.time - last < HULL_SHAKE_TILE_COOLDOWN) return;
+    }
+    if (this.hullShakeAt.size > 256)
+      for (const [t, at] of this.hullShakeAt) if (this.time - at >= HULL_SHAKE_TILE_COOLDOWN) this.hullShakeAt.delete(t);
+    this.hullShakeAt.set(tile, this.time);
+    this.shake('hull', amount);
   }
 
   // ------------------------------------------------------------------ per frame
@@ -235,12 +349,17 @@ export class GameRenderer {
 
   update(alpha: number, dt: number, paused: boolean): void {
     this.time += dt;
+    // Gameplay pause: physics / drone prev+current stop advancing, so hold the last alpha (the
+    // exact pose on screen). Jumping to alpha 1 snapped everything forward on pause and back on
+    // resume.
+    if (paused) alpha = this.heldAlpha;
+    else this.heldAlpha = alpha;
     const g = this.game;
     const realDt = dt;
 
     // Pause: desaturate the world, dim the Core.
     this.pauseK += ((paused ? 1 : 0) - this.pauseK) * (1 - Math.exp(-8 * realDt));
-    this.ctx.saturation.saturation = -0.85 * this.pauseK;
+    this.ctx.saturation.saturation = this.ctx.gradeSaturation - 0.9 * this.pauseK;
     this.station.setPausedDim(paused);
 
     // Debris (interpolated) + tints.
@@ -252,13 +371,24 @@ export class GameRenderer {
     this.debris.update(g.physics.getRenderSnapshot(), alpha, field);
 
     this.station.update(realDt, this.targetOfBuilding);
+    this.buildings.update(realDt);
+    this.drones.update(alpha, realDt);
     this.backdrop.update(realDt);
 
     // Rings.
     const hp = this.hoverId === null ? undefined : this.debris.poses.get(this.hoverId);
     const hd = this.hoverId === null ? undefined : field.get(this.hoverId);
-    if (hp && hd) this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, CYAN, 1.6, this.time * 4);
-    else this.hoverRing.hide();
+    this.guideLines.begin();
+    if (hp && hd) {
+      // Out of every beam's reach: red ring + a dashed guide to the nearest collector (or Core).
+      const reach = this.nearestReach(hp.x, hp.z);
+      if (reach.inRange) this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, CYAN, 1.6, this.time * 4);
+      else {
+        this.hoverRing.set(hp.x, hp.z, this.radiusOf(this.hoverId!) + 0.45, OUT_OF_REACH, 1.8, 0);
+        this.guideLines.draw(hp.x, hp.z, reach.x, reach.z, OUT_OF_REACH, 1.3, { width: 0.1, dash: 0.7, phase: this.time * 1.2, y: 0.09 });
+      }
+    } else this.hoverRing.hide();
+    this.guideLines.end();
     const lockId = coreEm?.targets[0];
     const lp = lockId === undefined ? undefined : this.debris.poses.get(lockId);
     if (lp) this.lockRing.set(lp.x, lp.z, this.radiusOf(lockId!) + 0.3, g.coreGentle ? 0x6dffd8 : CYAN, 2.2, -this.time * 6);
@@ -268,6 +398,19 @@ export class GameRenderer {
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 3.2);
       this.hintRing.set(np.x, np.z, this.radiusOf(this.hintId!) + 0.35 + pulse * 0.35, CYAN, 0.6 + pulse * 1.4, 0);
     } else this.hintRing.hide();
+    const list = this.droneBoxList;
+    list.length = 0;
+    for (const id of [this.hoverDrone, this.selectedDrone]) {
+      if (id === null || (id === this.selectedDrone && id === this.hoverDrone && list.length > 0)) continue;
+      const p = this.drones.poses.get(id);
+      if (p) list.push({ x: p.x, z: p.z, w: 0.66, d: 0.66, height: 0.55, color: id === this.selectedDrone ? DRONE_SELECT : DRONE_HOVER });
+    }
+    this.droneBoxes.set(list);
+    this.droneBoxes.update(realDt);
+    this.focusBoxes.update(realDt);
+    this.previewBoxes.update(realDt);
+    this.overlay.update(realDt);
+    this.updateFocusRanges();
     this.haloFlash = Math.max(0, this.haloFlash - realDt * 2.5);
     this.halo.set(g.coreX, g.coreZ, g.config.coreStandoff + 0.55, CYAN, 0.35 + this.haloFlash * 2.2, this.time, 0.02);
 
@@ -329,9 +472,71 @@ export class GameRenderer {
     this.particles.update(realDt);
     this.flashes.update(realDt);
 
+    this.fitCameraBounds();
     this.rig.update(realDt);
     this.backdrop.follow(this.rig.camera);
+    // Shadows cover what's on screen: centred on the view's ground point, sized by zoom.
+    if (this.rig.screenToGround(innerWidth / 2, innerHeight / 2, innerWidth, innerHeight, this.v1))
+      this.backdrop.fitShadow(this.v1, this.rig.zoomDistance * 0.85 + 6);
     this.ctx.render(realDt);
+  }
+
+  /**
+   * Whether (x, z) is inside the Core beam's range or any collector's, and the nearest collector
+   * (by distance; the Core when there are none) for the out-of-reach guide line.
+   */
+  private nearestReach(x: number, z: number): { inRange: boolean; x: number; z: number } {
+    const g = this.game;
+    const out = this.reach;
+    const core = g.coreEmitter();
+    out.inRange = !!core && (x - core.x) ** 2 + (z - core.z) ** 2 <= core.range * core.range;
+    out.x = core?.x ?? g.coreX;
+    out.z = core?.z ?? g.coreZ;
+    let best = Infinity;
+    for (const zn of g.collectorZones()) {
+      const d2 = (x - zn.x) ** 2 + (z - zn.z) ** 2;
+      if (d2 <= zn.range * zn.range) out.inRange = true;
+      if (d2 < best) {
+        best = d2;
+        out.x = zn.x;
+        out.z = zn.z;
+      }
+    }
+    return out;
+  }
+
+  /** Range + catch zone of the hovered / selected collector (the Collectors overlay shows all). */
+  private updateFocusRanges(): void {
+    const list = this.focusZones;
+    list.length = 0;
+    const h = this.hoverBuilding;
+    const sel = this.selectedBuilding;
+    if (this.overlay.kind !== 'collectors' && (h !== null || sel !== null))
+      for (const z of collectorZones(this.game)) if (z.eid === h || z.eid === sel) list.push(z);
+    this.focusRanges.draw(list, this.time);
+  }
+
+  /** Shadow casting on/off (perf HUD). */
+  get shadows(): boolean {
+    return this.backdrop.sun.castShadow;
+  }
+
+  set shadows(on: boolean) {
+    this.backdrop.sun.castShadow = on;
+  }
+
+  /** Camera pan limits follow the station grid (bigger grids, e.g. the stress station). */
+  private fitCameraBounds(): void {
+    const st = this.game.station;
+    const b = this.rig.bounds;
+    const m = 16; // room to see the debris stream beside the grid
+    const minX = st.originX - m;
+    const minZ = st.originZ - m;
+    if (b.minX === minX && b.minZ === minZ) return;
+    b.minX = minX;
+    b.minZ = minZ;
+    b.maxX = st.originX + st.grid.width + m;
+    b.maxZ = st.originZ + st.grid.height + m;
   }
 
   private radiusOf(id: number): number {

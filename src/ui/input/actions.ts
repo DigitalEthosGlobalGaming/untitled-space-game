@@ -10,11 +10,35 @@ export type ButtonAction =
   | 'place'
   | 'cancel'
   | 'pause'
-  | 'buildArray'
+  | 'buildMenu'
+  | 'deconstruct'
+  | 'overlayPower'
+  | 'overlayAtmos'
+  | 'overlayRooms'
+  | 'overlayCollectors'
+  | 'overlayMenu'
+  | 'research'
+  | 'undo'
+  | 'rotateLeft'
+  | 'rotateRight'
+  | 'rotateReset'
+  | 'rotateSnap'
+  | 'slot1'
+  | 'slot2'
+  | 'slot3'
+  | 'slot4'
+  | 'slot5'
+  | 'slot6'
+  | 'slot7'
+  | 'slot8'
+  | 'slot9'
   | 'debug'
   | 'wipeSave';
 
-export type AxisAction = 'panX' | 'panY' | 'zoom';
+export const SLOT_ACTIONS = ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6', 'slot7', 'slot8', 'slot9'] as const;
+
+/** `rotate` is a free camera rotation delta in pixels of drag (positive = drag right). */
+export type AxisAction = 'panX' | 'panY' | 'zoom' | 'rotate';
 
 /** A device that feeds the action state. */
 export interface InputSource {
@@ -95,6 +119,30 @@ export class ActionState {
       this.down.delete(a);
       this.releasedNow.add(a);
     }
+  }
+}
+
+/**
+ * On-screen UI buttons (toolbar) as an input device: a click "taps" an action, which reads to
+ * gameplay exactly like the hotkey (pressed this frame, released the next), so there is one code
+ * path per action for keyboard, mouse, gamepad and later focus navigation.
+ */
+export class UiActionSource implements InputSource {
+  private readonly queued: ButtonAction[] = [];
+  private readonly held: ButtonAction[] = [];
+
+  tap(action: ButtonAction): void {
+    this.queued.push(action);
+  }
+
+  poll(state: ActionState): void {
+    for (const a of this.held) state.release(a, this);
+    this.held.length = 0;
+    for (const a of this.queued) {
+      state.press(a, this);
+      this.held.push(a);
+    }
+    this.queued.length = 0;
   }
 }
 

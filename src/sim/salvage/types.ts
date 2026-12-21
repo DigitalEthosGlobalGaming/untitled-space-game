@@ -69,6 +69,8 @@ export interface DebrisInstance {
   /** Cruising velocity it eases back to whenever no beam holds it (the orbital stream). */
   driftVx: number;
   driftVz: number;
+  /** Passes over station platforms (held by a beam, or still overlapping a tile built under it). */
+  ghost: boolean;
 }
 
 /** Bounding radius of a shape on the play plane. */
@@ -115,6 +117,23 @@ export type SalvageEvent =
       impulse: number;
       source: 'impact' | 'explosion';
     }
+  | {
+      /** Struck station structure and broke up: removed, no loot (a hull hit also fires 'hullHit'). */
+      type: 'wrecked';
+      tick: number;
+      entityId: number;
+      defId: string;
+      x: number;
+      z: number;
+      /** Bounding radius of the piece (for a puff sized to it). */
+      radius: number;
+      /** 'hull': hit a wall/door/airlock tile; 'building': touched a platform tile holding a building. */
+      cause: WreckCause;
+      /** The struck tile (hull: the wall id, which the game sets to the tile index). */
+      tile: number;
+    }
   | { type: 'despawned'; tick: number; entityId: number; defId: string };
+
+export type WreckCause = 'hull' | 'building';
 
 export type SalvageEventType = SalvageEvent['type'];

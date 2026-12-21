@@ -29,8 +29,10 @@ export interface CommandPayloads {
   'building.setPriority': { entity: number; priority: number };
   /** Add a research node to the queue (visible nodes only). */
   'research.queue': { node: string; position?: 'back' | 'front' };
-  /** Make a node the active research immediately. */
+  /** Make a node the active research immediately (the current one goes back to the queue front). */
   'research.start': { node: string };
+  /** Remove a node from the queue, or cancel it if active (deliveries are refunded). */
+  'research.dequeue': { node: string };
   'game.pause': Record<string, never>;
   'game.resume': Record<string, never>;
 }

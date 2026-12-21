@@ -1,6 +1,8 @@
 /**
  * Gamepad stub (standard mapping): left stick pans, right stick moves a virtual cursor,
- * RT grabs, LT releases, A places, B cancels, Start pauses, LB = gentle pull, Y = build array.
+ * RT grabs, LT releases, A places, B cancels, Start pauses, LB = gentle pull, Y = build menu, X = deconstruct tool,
+ * d-pad left/right = power/atmosphere overlay, Back = research tree, RB / d-pad up = rotate the
+ * camera 90° right / left, right-stick click = reset the rotation.
  * Untested on hardware; mappings are data.
  */
 import type { ActionState, ButtonAction, InputSource } from './actions';
@@ -12,7 +14,14 @@ export const DEFAULT_PAD_BUTTONS: Record<number, ButtonAction[]> = {
   1: ['cancel'], // B
   9: ['pause'], // Start
   4: ['pullGentle'], // LB
-  3: ['buildArray'], // Y
+  3: ['buildMenu'], // Y
+  2: ['deconstruct'], // X
+  14: ['overlayPower'], // d-pad left
+  15: ['overlayAtmos'], // d-pad right
+  8: ['research'], // Back / View
+  5: ['rotateRight'], // RB
+  12: ['rotateLeft'], // d-pad up
+  11: ['rotateReset'], // right stick click
 };
 
 export class GamepadSource implements InputSource {

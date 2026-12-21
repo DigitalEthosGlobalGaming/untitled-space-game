@@ -4,3 +4,4 @@ export * from './astar';
 export * from './flowField';
 export * from './pathfinder';
 export * from './requestQueue';
+export * from './nearest';

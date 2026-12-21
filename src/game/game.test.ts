@@ -2,9 +2,9 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { makeCommand } from '../net/commands';
 import { initRapier } from '../sim/physics/rapier';
 import { TileKind } from '../sim/grid/tileGrid';
-import { inventoryAdd } from '../sim/inventory/inventory';
 import { loadSnapshot, parseSnapshot, serializeSnapshot, snapshotSim } from '../save/serializer';
-import { Game, TRACTOR_ARRAY } from './game';
+import { COLLECTOR, Game } from './game';
+import { giveCore, placeBuilt } from './testing';
 
 beforeAll(async () => {
   await initRapier();
@@ -22,6 +22,8 @@ function makeGame(seed = 'game-test', spawnRate = 0): Game {
     seed,
     stream: { spawnRate },
     storyteller: { firstWreck: [1e9, 1e9] },
+    drones: { startingDrones: 0 },
+    think: { budgetMs: Infinity },
   });
   g.newGame();
   games.push(g);
@@ -118,37 +120,48 @@ describe('Game (salvage slice)', () => {
     expect(g.physics.wallRects.some((r) => r.id === tile)).toBe(false);
   });
 
-  it('placeTractorArray: rejects when unaffordable or badly placed, spends cost and adds an auto emitter', () => {
-    const g = makeGame();
-    const place = (x: number, y: number) => {
-      g.sim.enqueue(makeCommand('build.placeTractorArray', { x, y }, 'p1', g.sim.tick));
-      g.sim.step();
-      return g.sim.commandResults[0]!;
-    };
-    expect(place(20, 24).error).toBe('cannot afford');
-    inventoryAdd(g.sim.world, g.coreEid, 'scrap_plate', 12);
-    inventoryAdd(g.sim.world, g.coreEid, 'gear', 4);
-    expect(place(22, 22).ok).toBe(false); // floor inside the station
-    expect(place(10, 10).error).toBe('too far from the station');
-    const r = place(20, 24);
-    expect(r.ok).toBe(true);
-    expect(g.itemCount('scrap_plate')).toBe(2);
-    expect(g.itemCount('gear')).toBe(0);
-    const autos = g.salvage.tractor.emitters.filter((e) => e.mode === 'auto');
-    expect(autos).toHaveLength(1);
-    expect(g.sim.defOf(g.station.grid.buildingAt[g.station.grid.index(20, 24)])?.id).toBe(TRACTOR_ARRAY);
-    expect(place(20, 24).error).toBe('occupied');
+  it('caps the Core output: catch loot over the cap is lost (overflow event)', () => {
+    const g = new Game({
+      seed: 'cap',
+      stream: { spawnRate: 0 },
+      storyteller: { firstWreck: [1e9, 1e9] },
+      drones: { startingDrones: 0 },
+      coreCaps: { scrap_plate: 2, '*': 1 },
+    });
+    games.push(g);
+    g.newGame();
+    for (const item of ['gear', 'wire', 'circuit', 'data_core']) giveCore(g, item, 1);
+    giveCore(g, 'scrap_plate', 1);
+    let overflow: { lost: { item: string; qty: number }[] } | undefined;
+    let captured: { loot: { item: string; qty: number }[]; lost: { item: string; qty: number }[] } | undefined;
+    g.sim.events.on('inventory.overflow', (e) => (overflow = e));
+    g.sim.events.on('salvage.captured', (e) => (captured = e));
+    const id = g.salvage.field.spawn('hull_chunk', -12, 6, 2.5, 0, 0.3, 0);
+    aim(g, id);
+    steps(g, 400, () => captured !== undefined);
+    expect(captured).toBeDefined();
+    // Only one more scrap fits; everything else is lost.
+    const kept = captured!.loot.reduce((n, l) => n + l.qty, 0);
+    const lost = captured!.lost.reduce((n, l) => n + l.qty, 0);
+    expect(kept).toBeLessThanOrEqual(1);
+    expect(captured!.loot.every((l) => l.item === 'scrap_plate')).toBe(true);
+    expect(lost).toBeGreaterThan(0);
+    expect(g.itemCount('scrap_plate')).toBe(1 + kept);
+    for (const item of ['gear', 'wire']) expect(g.itemCount(item)).toBe(1);
+    expect(overflow?.lost).toEqual(captured!.lost);
   });
 
-  it('an array catches routine debris on its own, and helps the Core beam hold a wreck', () => {
+  it('a powered collector catches routine debris on its own, and helps the Core beam hold a wreck', () => {
     const g = makeGame();
-    inventoryAdd(g.sim.world, g.coreEid, 'scrap_plate', 10);
-    inventoryAdd(g.sim.world, g.coreEid, 'gear', 4);
-    g.sim.enqueue(makeCommand('build.placeTractorArray', { x: 20, y: 20 }, 'p1', 0));
+    // West of the station (world -6.5, -1.5), inside the Core's power radius; collectors reach ~6 tiles.
+    const col = placeBuilt(g, COLLECTOR, 17, 22);
     g.sim.step();
+    g.sim.step();
+    expect(g.power.status(col)).toBe('powered');
+    expect(g.salvage.tractor.emitters.filter((e) => e.mode === 'auto')).toHaveLength(1);
     let caught = 0;
     g.sim.events.on('salvage.captured', () => caught++);
-    g.salvage.field.spawn('rubble', -14, -6, 0, 0, 0, 0);
+    g.salvage.field.spawn('rubble', -11.5, -3.5, 0, 0, 0, 0);
     steps(g, 400, () => caught > 0);
     expect(caught).toBe(1);
 
@@ -162,7 +175,7 @@ describe('Game (salvage slice)', () => {
     expect(broke).toBe(true);
 
     // ...with the array assisting it holds and lands it (data core guaranteed).
-    const w2 = g.salvage.field.spawn('derelict_wreck', -10, 8, 0, 0, 0, 0);
+    const w2 = g.salvage.field.spawn('derelict_wreck', -10, -5, 0, 0, 0, 0);
     aim(g, w2, true);
     let wreckLoot: { item: string }[] | undefined;
     g.sim.events.on('salvage.captured', (e) => e.def === 'derelict_wreck' && (wreckLoot = e.loot));
@@ -182,16 +195,14 @@ describe('Game (salvage slice)', () => {
 
   it('save round-trip (incl. physics) restores identical state and continues deterministically', () => {
     const a = makeGame('save', 1.5);
-    inventoryAdd(a.sim.world, a.coreEid, 'scrap_plate', 10);
-    inventoryAdd(a.sim.world, a.coreEid, 'gear', 4);
-    a.sim.enqueue(makeCommand('build.placeTractorArray', { x: 27, y: 22 }, 'p1', 0));
+    placeBuilt(a, COLLECTOR, 27, 22);
     steps(a, 200);
     const target = a.salvage.field.list[0]!.id;
     aim(a, target);
     steps(a, 60);
 
     const json = serializeSnapshot(snapshotSim(a.sim));
-    const b = new Game({ seed: 'other', stream: { spawnRate: 0 } });
+    const b = new Game({ seed: 'other', stream: { spawnRate: 0 }, drones: { startingDrones: 0 }, think: { budgetMs: Infinity } });
     games.push(b);
     b.newGame();
     expect(loadSnapshot(b.sim, parseSnapshot(json))).toEqual([]);

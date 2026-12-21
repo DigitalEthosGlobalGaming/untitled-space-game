@@ -1,7 +1,8 @@
 /**
  * Space backdrop: starfield, the shattered planet far below the play plane (procedural shader:
  * dark rock, glowing fracture lines, thin atmosphere rim), a few large floating chunks, and the
- * sun key/rim lighting.
+ * lighting: a warm shadow-casting sun key (shadow camera fitted to the view each frame), a cool
+ * rim, and a hemisphere fill. The key sits high so the station reads at any camera yaw.
  */
 import * as THREE from 'three';
 
@@ -115,7 +116,9 @@ interface Chunk {
 
 export class Backdrop {
   readonly group = new THREE.Group();
-  readonly sunDir = new THREE.Vector3(-0.55, 0.75, -0.4).normalize();
+  readonly sunDir = new THREE.Vector3(-0.45, 0.82, -0.35).normalize();
+  readonly sun: THREE.DirectionalLight;
+  private readonly shadowCenter = new THREE.Vector3();
   private readonly planet: THREE.Mesh;
   private readonly planetMat: THREE.ShaderMaterial;
   private readonly chunks: Chunk[] = [];
@@ -126,12 +129,18 @@ export class Backdrop {
     scene.add(this.group);
 
     // Lights: warm sun key, cool rim from the opposite side, dim hemisphere fill.
-    const sun = new THREE.DirectionalLight(0xfff0dc, 1.7);
+    const sun = new THREE.DirectionalLight(0xfff0dc, 2.6);
     sun.position.copy(this.sunDir).multiplyScalar(100);
-    const rim = new THREE.DirectionalLight(0x6f8cff, 0.55);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.03;
+    sun.shadow.radius = 3;
+    this.sun = sun;
+    const rim = new THREE.DirectionalLight(0x7f9cff, 0.4);
     rim.position.set(0.6, 0.35, 0.8).multiplyScalar(100);
-    const hemi = new THREE.HemisphereLight(0x3a4a70, 0x1a0c06, 0.45);
-    this.group.add(sun, rim, hemi);
+    const hemi = new THREE.HemisphereLight(0x5a6a94, 0x1c120c, 0.7);
+    this.group.add(sun, sun.target, rim, hemi);
 
     // Starfield.
     const N = 3500;
@@ -218,6 +227,30 @@ export class Backdrop {
       c.mesh.rotation.y += c.spin.y * dt;
       c.mesh.rotation.z += c.spin.z * dt;
     }
+  }
+
+  /**
+   * Fit the sun's shadow camera to the visible ground: centred on `center` (the view's ground
+   * point), covering `radius`. Snapped to shadow texels so panning doesn't shimmer.
+   */
+  fitShadow(center: THREE.Vector3, radius: number): void {
+    const sun = this.sun;
+    if (!sun.castShadow) return;
+    const r = Math.max(8, Math.ceil(radius / 4) * 4); // quantised: fewer projection updates
+    const cam = sun.shadow.camera;
+    if (cam.right !== r) {
+      cam.left = -r;
+      cam.right = r;
+      cam.top = r;
+      cam.bottom = -r;
+      cam.near = 1;
+      cam.far = 200;
+      cam.updateProjectionMatrix();
+    }
+    const texel = (2 * r) / sun.shadow.mapSize.x;
+    this.shadowCenter.set(Math.round(center.x / texel) * texel, 0, Math.round(center.z / texel) * texel);
+    sun.target.position.copy(this.shadowCenter);
+    sun.position.copy(this.sunDir).multiplyScalar(80).add(this.shadowCenter);
   }
 
   /** Keep the starfield centred on the camera (infinitely far). */

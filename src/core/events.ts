@@ -25,6 +25,7 @@ export interface SimEventMap {
   'build.cancelRequested': { playerId: string; x: number; y: number };
   'research.queued': { node: string; playerId: string };
   'research.started': { node: string; playerId: string };
+  'research.dequeued': { node: string; playerId: string };
   'research.completed': { node: string };
   'item.discovered': { item: string };
 }

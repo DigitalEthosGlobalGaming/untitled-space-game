@@ -86,7 +86,7 @@ export class DebrisField {
   }
 
   /** Internal state for saves (bodies live in the physics snapshot). */
-  getState(): { spawnAcc: number; nextId: number; list: { id: number; def: string; spawnTick: number; hopperEntrySpeed: number | null; overpull?: number; driftVx?: number; driftVz?: number }[] } {
+  getState(): { spawnAcc: number; nextId: number; list: { id: number; def: string; spawnTick: number; hopperEntrySpeed: number | null; overpull?: number; driftVx?: number; driftVz?: number; ghost?: boolean }[] } {
     return {
       spawnAcc: this.spawnAcc,
       nextId: this.nextId,
@@ -98,6 +98,7 @@ export class DebrisField {
         overpull: d.overpull,
         driftVx: d.driftVx,
         driftVz: d.driftVz,
+        ...(d.ghost ? { ghost: true } : {}),
       })),
     };
   }
@@ -120,6 +121,7 @@ export class DebrisField {
         overpull: r.overpull ?? 0,
         driftVx: r.driftVx ?? this.config.driftX,
         driftVz: r.driftVz ?? this.config.driftZ,
+        ghost: r.ghost ?? false,
       };
       this.list.push(inst);
       this.byId.set(r.id, inst);
@@ -205,7 +207,7 @@ export class DebrisField {
       restitution: def.restitution,
       ccd: def.wreck,
     });
-    const inst: DebrisInstance = { id, def, spawnTick: tick, hopperEntrySpeed: NaN, overpull: 0, driftVx, driftVz };
+    const inst: DebrisInstance = { id, def, spawnTick: tick, hopperEntrySpeed: NaN, overpull: 0, driftVx, driftVz, ghost: false };
     this.list.push(inst);
     this.byId.set(id, inst);
     return id;

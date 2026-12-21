@@ -15,7 +15,7 @@ describe('content registry', () => {
     expect(registry.buildings.get('core').unbuildable).toBe(true);
     expect(registry.recipesFor('fabricator').map((r) => r.id)).toContain('press_gear');
     expect(registry.recipesFor('smelter')).toHaveLength(0);
-    expect(registry.version).toBe('base@1');
+    expect(registry.version).toBe('base@2');
     expect(registry.items.at(registry.items.indexOf('gear')).id).toBe('gear');
   });
 
@@ -60,27 +60,43 @@ describe('content registry', () => {
   });
 });
 
+describe('base tier loot', () => {
+  it('only drops scrap, wire, gear, circuit and data (raw materials are a later tier)', () => {
+    const { registry } = loadBaseContent();
+    const allowed = new Set(['scrap_plate', 'wire', 'gear', 'circuit', 'data_core']);
+    for (const t of registry.lootTables.all()) {
+      for (const e of t.entries) expect(allowed.has(e.item), `${t.id}: ${e.item}`).toBe(true);
+      for (const e of t.guaranteed ?? []) expect(allowed.has(e.item), `${t.id}: ${e.item}`).toBe(true);
+    }
+    // Still defined for later.
+    for (const id of ['silicon', 'iron', 'copper', 'gold']) expect(registry.items.has(id)).toBe(true);
+  });
+});
+
 describe('Modifiers', () => {
   it('resolves base x (1 + pct) with scopes and caches/invalidate', () => {
     const { registry } = loadBaseContent();
     const m = new Modifiers(registry);
-    expect(m.getStat('smelter', 'powerUse')).toBe(40);
+    expect(m.getStat('collector', 'powerUse')).toBe(1);
+    expect(m.getStat('collector', 'beamPower')).toBe(4);
     expect(m.getStat('core', 'beamSpeed')).toBe(7);
-    m.add('research:efficient_machines', registry.research.get('efficient_machines').modifiers);
-    expect(m.getStat('smelter', 'powerUse')).toBeCloseTo(34);
-    expect(m.getStat('fabricator', 'powerUse')).toBeCloseTo(17);
-    m.add('research:hot_crucibles', registry.research.get('hot_crucibles').modifiers);
-    expect(m.getStat('smelter', 'speed')).toBeCloseTo(1.25);
-    expect(m.getStat('fabricator', 'speed')).toBe(1);
+    m.add('research:efficient_collectors', registry.research.get('efficient_collectors').modifiers);
+    expect(m.getStat('collector', 'beamPower')).toBeCloseTo(3);
+    expect(m.getStat('collector', 'powerUse')).toBe(1);
+    expect(m.getStat('core', 'powerUse')).toBe(0);
+    m.add('research:compressed_stacking', registry.research.get('compressed_stacking').modifiers);
+    expect(m.getStat('storage_crate', 'storageCapacity')).toBeCloseTo(15);
+    expect(m.getStat('collector', 'storageCapacity')).toBe(0);
     m.add('research:tractor_tuning', registry.research.get('tractor_tuning').modifiers);
-    expect(m.getStat('core', 'beamSpeed')).toBeCloseTo(8.75);
-    expect(m.getStat('core', 'beamRange')).toBe(22);
-    m.add('event:x', [{ stat: 'powerUse', op: 'mul', value: 2, scope: { kind: 'tag', tag: 'smelter' } }]);
-    expect(m.getStat('smelter', 'powerUse')).toBeCloseTo(68);
-    m.remove('research:efficient_machines');
-    expect(m.getStat('smelter', 'powerUse')).toBe(80);
+    expect(m.getStat('core', 'beamSpeed')).toBeCloseTo(8.4);
+    m.add('research:salvage_collectors', registry.research.get('salvage_collectors').modifiers);
+    expect(m.getStat('core', 'beamRange')).toBe(20);
+    m.add('event:x', [{ stat: 'beamPower', op: 'mul', value: 2, scope: { kind: 'tag', tag: 'collector' } }]);
+    expect(m.getStat('collector', 'beamPower')).toBeCloseTo(6);
+    m.remove('research:efficient_collectors');
+    expect(m.getStat('collector', 'beamPower')).toBe(8);
     const m2 = new Modifiers(registry);
     m2.setState(JSON.parse(JSON.stringify(m.getState())));
-    expect(m2.getStat('smelter', 'powerUse')).toBe(80);
+    expect(m2.getStat('collector', 'beamPower')).toBe(8);
   });
 });

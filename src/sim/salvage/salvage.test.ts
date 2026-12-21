@@ -172,6 +172,32 @@ describe('salvage', () => {
     expect(hit.impulse).toBeGreaterThan(0);
   });
 
+  test('debris that strikes a wall is wrecked (no loot), unless a beam is bringing it into its catch zone', () => {
+    const strike = (beamed: boolean) => {
+      const sim = makeSim(5);
+      sim.physics.setWalls([{ id: 77, tx: 4, tz: -3, w: 1, h: 6 }]);
+      // A ring hopper around a point just past the wall, wide enough to cover the wall face.
+      sim.hoppers.addHopper({ x: 6, z: 0, radius: 3, addTargetRadius: true });
+      const id = sim.field.spawn('hull_chunk', -2, 0.5, 5, 0, 0, 0);
+      const em = sim.tractor.addEmitter({ ...MANUAL, hopperX: 6, hopperZ: 0 });
+      const locked = beamed && sim.tractor.lock(em, id);
+      const { events } = run(sim, 60);
+      return { id, events, locked, alive: !!sim.field.get(id) };
+    };
+    const free = strike(false);
+    expect(free.events.some((e) => e.type === 'hullHit')).toBe(true);
+    const w = free.events.find((e) => e.type === 'wrecked');
+    if (w?.type !== 'wrecked') throw new Error('not wrecked');
+    expect(w).toMatchObject({ entityId: free.id, cause: 'hull', tile: 77 });
+    expect(free.events.some((e) => e.type === 'captured')).toBe(false);
+    expect(free.alive).toBe(false);
+
+    const held = strike(true);
+    expect(held.locked).toBe(true);
+    expect(held.events.some((e) => e.type === 'hullHit')).toBe(true);
+    expect(held.events.some((e) => e.type === 'wrecked')).toBe(false);
+  });
+
   test('stream respects cap, despawns out of bounds, wreck hook bypasses cap', () => {
     const sim = makeSim(6, { stream: { spawnRate: 20, maxDebris: 10 } });
     let despawned = 0;

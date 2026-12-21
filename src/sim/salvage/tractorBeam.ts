@@ -320,6 +320,8 @@ export class TractorSystem {
         for (let i = 0; i < list.length; i++) {
           const d = list[i];
           if (e.targets.includes(d.id)) continue;
+          // One automatic array per piece: never pile onto a piece another collector already pulls.
+          if (this.locks.get(d.id)?.emitterIds.some((id) => this.byId.get(id)?.mode === 'auto')) continue;
           const slot = this.physics.slotOf(d.id);
           const dx = s[slot * STATE_STRIDE] - e.x;
           const dz = s[slot * STATE_STRIDE + 1] - e.z;

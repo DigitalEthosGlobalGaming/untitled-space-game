@@ -8,7 +8,7 @@ import { ROBOTS } from './robots';
 import { DEBRIS, LOOT_TABLES } from './salvage';
 
 /** Bump when base content changes in a way saves should know about. */
-export const BASE_CONTENT_VERSION = '1';
+export const BASE_CONTENT_VERSION = '2';
 
 export const baseContent: ContentPack = {
   id: 'base',

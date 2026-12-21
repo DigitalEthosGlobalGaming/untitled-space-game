@@ -425,10 +425,16 @@ export class AtmosphereSystem {
 
   snapshot(): AtmosphereSnapshot {
     const rooms: AtmosphereSnapshot['rooms'] = [];
+    // Keyed by each room's smallest tile index and sorted by it, so the snapshot doesn't depend on
+    // room ids or flood order (which differ between an incrementally updated grid and a fresh load).
     for (const r of this.rooms.allRooms()) {
       const g = this.gas.get(r.id);
-      if (g && r.size > 0) rooms.push({ tile: r.tiles[0], o2: g.o2, other: g.other });
+      if (!g || r.size === 0) continue;
+      let tile = r.tiles[0]!;
+      for (let k = 1; k < r.size; k++) if (r.tiles[k]! < tile) tile = r.tiles[k]!;
+      rooms.push({ tile, o2: g.o2, other: g.other });
     }
+    rooms.sort((a, b) => a.tile - b.tile);
     return { rooms };
   }
 

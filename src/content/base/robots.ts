@@ -2,36 +2,39 @@ import { defineRobot } from '../define';
 
 export const ROBOTS = [
   defineRobot({
-    id: 'hauler_drone',
-    name: 'Hauler Drone',
+    id: 'drone',
+    model: 'kenney/space-kit/models/rover.glb',
+    name: 'Drone',
+    description: 'A small ground robot: hauls items, builds, repairs and deconstructs. Walks on platforms only.',
     powerSource: 'battery',
-    speed: 3,
-    carryCapacity: 10,
-    batteryCapacity: 600,
+    /** Tiles per second. */
+    speed: 2.5,
+    /** Items of one type. */
+    carryCapacity: 5,
+    /** Energy units. */
+    batteryCapacity: 100,
     buildCost: [
-      { item: 'scrap_plate', qty: 3 },
+      { item: 'scrap_plate', qty: 4 },
       { item: 'wire', qty: 2 },
+      { item: 'gear', qty: 2 },
       { item: 'circuit', qty: 1 },
     ],
     startsUnlocked: true,
-    tags: ['drone', 'logistics'],
-    behaviours: ['robot_power', 'hauler'],
-    stats: { powerUse: 4 },
-  }),
-  defineRobot({
-    id: 'builder_bot',
-    name: 'Builder Bot',
-    powerSource: 'combustion',
-    speed: 2,
-    carryCapacity: 5,
-    o2Use: 0.05,
-    buildCost: [
-      { item: 'scrap_plate', qty: 4 },
-      { item: 'gear', qty: 3 },
-    ],
-    startsUnlocked: true,
-    tags: ['bot', 'construction'],
-    behaviours: ['robot_power', 'builder'],
-    stats: { buildSpeed: 1 },
+    tags: ['drone'],
+    behaviours: ['drone'],
+    // reach: build/repair/deconstruct/pickup range in tiles (Chebyshev, so diagonals count).
+    // buildSpeed: build seconds per second. repairRate: integrity per second.
+    // Drains are energy per second: idle (standing or queued, not charging), moving,
+    // building/deconstructing, repairing. Idle drain is high enough that an idle drone heads back
+    // to a charger and parks there (full -> top-up threshold in about 70 s).
+    stats: {
+      reach: 1,
+      buildSpeed: 1,
+      repairRate: 25,
+      idleDrain: 0.4,
+      moveDrain: 0.4,
+      workDrain: 1,
+      repairDrain: 2.5,
+    },
   }),
 ];

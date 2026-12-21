@@ -75,14 +75,43 @@ export interface BuildingDef {
   tags: string[];
   /** Behaviour module ids attached when spawned. */
   behaviours: BehaviourId[];
-  /** Available without research. */
+  /** Available without research. Only the Core: everything buildable is gated by research. */
   startsUnlocked?: boolean;
+  /** Extra placement rules, checked by sim placement validation (the UI ghost reads the result). */
+  placement?: BuildingPlacement;
   /** Not placeable by the player (e.g. the Core). */
   unbuildable?: boolean;
+  /**
+   * Defined for later but has no sim behaviour yet: hidden from the build palette and must not be
+   * unlocked by research.
+   */
+  placeholder?: boolean;
+  /** Build menu group (e.g. 'Structure', 'Storage', 'Power', 'Salvage'). Groups list in first-seen def order. */
+  group?: string;
   /** Free-form numeric stats readable via modifiers.getStat (e.g. beamSpeed). */
   stats?: Record<string, number>;
+  /**
+   * Construction places a station tile instead of spawning a building entity (platform, wall,
+   * door). Must be 1×1.
+   */
+  tile?: BuildTileKind;
+  /** Blocks drone movement (default true). Ignored for tile defs (the tile kind decides). */
+  solid?: boolean;
+  /** Render hint (data only): a model path relative to the assets root. */
+  model?: string;
   description?: string;
 }
+
+export interface BuildingPlacement {
+  /**
+   * Every footprint tile must be under open sky: not inside a room enclosed by walls/doors
+   * (doors count as closed). Enclosed later, the building stops working (power producers make 0).
+   */
+  requiresOpenSky?: boolean;
+}
+
+/** Tile kinds construction can place. */
+export type BuildTileKind = 'floor' | 'wall' | 'door';
 
 // ---------------------------------------------------------------- robots
 
@@ -106,6 +135,8 @@ export interface RobotDef {
   startsUnlocked?: boolean;
   stats?: Record<string, number>;
   description?: string;
+  /** Render hint (data only): a model path relative to the assets root. */
+  model?: string;
 }
 
 // ---------------------------------------------------------------- recipes
@@ -224,12 +255,13 @@ export interface ModifierSpec {
   scope: ModifierScope;
 }
 
+/**
+ * Extra reveal gates on top of the base rule (a node is visible once ALL its prerequisites are
+ * unlocked; a node without prerequisites is a root and always visible). If a node lists gates,
+ * at least one must also match.
+ */
 export type RevealRule =
-  /** Visible from the start. */
-  | { kind: 'start' }
-  /** Visible once any prerequisite is unlocked (the usual "neighbour" rule). */
-  | { kind: 'prerequisiteUnlocked' }
-  /** Visible once a specific node is unlocked. */
+  /** Also needs a specific (non-prerequisite) node unlocked. */
   | { kind: 'nodeUnlocked'; node: ResearchId }
   /** Visible once the player has ever obtained an item. */
   | { kind: 'itemDiscovered'; item: ItemId };
@@ -249,10 +281,14 @@ export interface ResearchDef {
   cost: ItemQty[];
   unlocks: ResearchUnlocks;
   modifiers: ModifierSpec[];
-  /** Any rule matching reveals the node. */
+  /** Extra reveal gates (empty = visible once all prerequisites are unlocked). */
   revealedBy: RevealRule[];
-  /** Optional layout hint for the research graph UI. */
-  ui?: { x: number; y: number };
+  /**
+   * Optional layout hint for the research tree UI (radial, root in the centre). `lane` offsets the
+   * node sideways within its branch (-1 left, 0 centre, 1 right; fractions allowed); `ring`
+   * overrides its distance from the centre (default: its depth in the prerequisite graph).
+   */
+  layout?: { lane?: number; ring?: number };
   description?: string;
 }
 

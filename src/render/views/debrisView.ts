@@ -45,6 +45,8 @@ export class DebrisView {
   /** Instance colour multipliers per id (hover/locked brighten). Reset each frame by the caller. */
   readonly tint = new Map<number, number>();
 
+  /** Pose objects reused frame to frame (no per-frame garbage: GC pauses read as stutter). */
+  private readonly posePool: DebrisPose[] = [];
   private readonly batches = new Map<string, Batch>();
   private readonly pending = new Set<string>();
   private readonly registry: ContentRegistry;
@@ -116,7 +118,12 @@ export class DebrisView {
       const x = d[o + 1] + (d[o + 4] - d[o + 1]) * alpha;
       const z = d[o + 2] + (d[o + 5] - d[o + 2]) * alpha;
       const rot = lerpAngle(d[o + 3], d[o + 6], alpha);
-      this.poses.set(id, { x, z, rot });
+      let pose = this.posePool[this.poses.size];
+      if (!pose) this.posePool.push((pose = { x: 0, z: 0, rot: 0 }));
+      pose.x = x;
+      pose.z = z;
+      pose.rot = rot;
+      this.poses.set(id, pose);
 
       const def = this.registry.debris.tryGet(inst.def.id);
       const models = def?.models?.length ? def.models : [''];

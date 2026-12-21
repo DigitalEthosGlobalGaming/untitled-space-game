@@ -1,6 +1,10 @@
 import { defineDebris, defineLootTable } from '../define';
 
-/** Model paths are render hints only (the sim never reads them), relative to the assets root. */
+/**
+ * Model paths are render hints only (the sim never reads them), relative to the assets root.
+ * Loot is limited to the base tier (scrap, wire, gear, circuit, data). Raw materials (silicon,
+ * iron, copper, gold) are a later tier and must not drop yet (content.test enforces this).
+ */
 const SPACE_KIT = 'kenney/space-kit/models';
 
 export const LOOT_TABLES = [
@@ -26,8 +30,9 @@ export const LOOT_TABLES = [
     rolls: { min: 1, max: 2 },
     entries: [
       { item: 'circuit', weight: 4, min: 1, max: 1 },
-      { item: 'silicon', weight: 5, min: 1, max: 3 },
-      { item: 'wire', weight: 2, min: 1, max: 2 },
+      { item: 'wire', weight: 3, min: 1, max: 2 },
+      { item: 'scrap_plate', weight: 3, min: 1, max: 2 },
+      { item: 'data_core', weight: 1, min: 1, max: 1 },
     ],
   }),
   defineLootTable({

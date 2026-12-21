@@ -97,6 +97,8 @@ export class TileGrid {
   /** Changes with version <= this have been dropped from the log. */
   private droppedThrough = 0;
 
+  private skyMask: Uint8Array | null = null;
+  private skyMaskVersion = -1;
   private coreMask: Uint8Array | null = null;
   private coreMaskTile = -1;
   private coreMaskVersion = -1;
@@ -351,6 +353,48 @@ export class TileGrid {
       q[tail++] = n;
     }
     return tail;
+  }
+
+  /**
+   * 1 per tile under open sky: vacuum, and floor reachable (4-connected, through floor/vacuum)
+   * from vacuum or the map edge. 0 for hull tiles (walls, doors, airlocks) and for floor inside
+   * an area they fully enclose. Doors count as closed, so a drone walking through one doesn't
+   * flicker it. Cached per structure version; don't mutate.
+   */
+  openSkyMask(): Uint8Array {
+    if (this.skyMask && this.skyMaskVersion === this.structureVersion) return this.skyMask;
+    const mask = this.skyMask ?? new Uint8Array(this.size);
+    mask.fill(0);
+    const q = this.bfsQueue;
+    const w = this.width;
+    let tail = 0;
+    const open = (i: number) => this.kinds[i] === TileKind.Vacuum || this.kinds[i] === TileKind.Floor;
+    for (let i = 0; i < this.size; i++) {
+      const x = i % w;
+      const edge = x === 0 || x === w - 1 || i < w || i >= this.size - w;
+      if (open(i) && (this.kinds[i] === TileKind.Vacuum || edge)) {
+        mask[i] = 1;
+        q[tail++] = i;
+      }
+    }
+    let head = 0;
+    const visit = (n: number) => {
+      if (mask[n] === 0 && open(n)) {
+        mask[n] = 1;
+        q[tail++] = n;
+      }
+    };
+    while (head < tail) {
+      const i = q[head++];
+      const x = i % w;
+      if (x > 0) visit(i - 1);
+      if (x < w - 1) visit(i + 1);
+      if (i >= w) visit(i - w);
+      if (i + w < this.size) visit(i + w);
+    }
+    this.skyMask = mask;
+    this.skyMaskVersion = this.structureVersion;
+    return mask;
   }
 
   /** Is `tile` part of the structure attached (4-connected, non-vacuum) to the core? */

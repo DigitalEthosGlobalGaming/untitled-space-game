@@ -44,6 +44,19 @@ describe('RoomSystem', () => {
     expect(rs.update()).toBeNull();
   });
 
+  it('version follows the grid version it last synced to (overlay rebuild key)', () => {
+    const { g, door } = twoRooms();
+    const rs = new RoomSystem(g);
+    const v = rs.version;
+    expect(v).toBe(g.version);
+    g.setDoorOpen(door, true);
+    g.setKind(g.index(10, 5), TileKind.Floor);
+    expect(rs.version).toBe(v); // not synced yet
+    rs.update();
+    expect(rs.version).toBe(g.version);
+    expect(rs.version).not.toBe(v);
+  });
+
   it('does not touch unrelated rooms', () => {
     const { g, door, a } = twoRooms();
     g.buildRoom(9, 0, 11, 2);

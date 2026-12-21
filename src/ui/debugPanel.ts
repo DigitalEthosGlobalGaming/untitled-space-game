@@ -1,10 +1,14 @@
 /**
- * Debug panel (backquote): salvage tuning + stats. Off by default. Debug edits poke sim state
- * directly (not via commands), so they are local-only and not co-op safe by design.
+ * Debug panel (backquote): salvage tuning, stats and the live logistics job list. Off by default. Debug edits poke sim state
+ * directly (not via commands), so they are local-only and not co-op safe by design. The
+ * exception is per-building cheats ("fill storage" on the selected building), which go out as
+ * debug commands.
  */
-import GUI from 'lil-gui';
+import GUI, { type Controller } from 'lil-gui';
 import type { Game } from '../game/game';
-import { inventoryAdd } from '../sim/inventory/inventory';
+import type { CommandPayloads, CommandType } from '../net/commands';
+import type { Pick } from './menus/inspect';
+import { bump, getBox } from '../sim/inventory/inventory';
 import type { CameraRig } from '../render/cameraRig';
 
 export interface DebugStats {
@@ -14,14 +18,26 @@ export interface DebugStats {
   bodies: number;
   drawCalls: number;
   tick: number;
+  drones: number;
+  jobs: number;
+  sites: number;
 }
 
 export class DebugPanel {
-  readonly stats: DebugStats = { fps: 0, simMs: 0, debris: 0, bodies: 0, drawCalls: 0, tick: 0 };
+  readonly stats: DebugStats = { fps: 0, simMs: 0, debris: 0, bodies: 0, drawCalls: 0, tick: 0, drones: 0, jobs: 0, sites: 0 };
   private readonly gui: GUI;
+  private readonly game: Game;
+  private readonly jobsEl: HTMLPreElement;
   private visible = false;
+  private t = 0;
+  /** The selected building (set by the app); per-building cheats act on it. */
+  selected: (() => Pick | null) | null = null;
+  /** Command sender (set by the app). */
+  send: (<K extends CommandType>(type: K, data: CommandPayloads[K]) => void) | null = null;
+  private readonly fillCtl: Controller;
 
   constructor(game: Game, rig: CameraRig, onWipe: () => void) {
+    this.game = game;
     this.gui = new GUI({ title: 'debug  (` to hide)' });
     const s = this.gui.addFolder('Stats');
     for (const k of Object.keys(this.stats) as (keyof DebugStats)[]) s.add(this.stats, k).listen().disable();
@@ -57,17 +73,79 @@ export class DebugPanel {
       .add(
         {
           give: () => {
-            inventoryAdd(game.sim.world, game.coreEid, 'scrap_plate', 20);
-            inventoryAdd(game.sim.world, game.coreEid, 'gear', 8);
-            game.sim.discoverItem('scrap_plate');
-            game.sim.discoverItem('gear');
+            // Debug only: ignores the Core caps.
+            const out = getBox(game.sim.world, game.coreEid, 'output');
+            if (!out) return;
+            for (const [item, qty] of [
+              ['scrap_plate', 20],
+              ['gear', 8],
+              ['wire', 8],
+              ['circuit', 4],
+            ] as const) {
+              bump(out.items, item, qty);
+              game.sim.discoverItem(item);
+            }
           },
         },
         'give',
       )
-      .name('give 20 scrap + 8 gear');
+      .name('give 20 scrap, 8 gear, 8 wire, 4 circuit');
+    act
+      .add(
+        {
+          research: () => {
+            for (const r of game.sim.registry.research.all()) game.sim.completeResearch(r.id);
+          },
+        },
+        'research',
+      )
+      .name('unlock all research');
     act.add({ wipe: onWipe }, 'wipe').name('wipe save + restart (F9)');
+    this.fillCtl = act
+      .add(
+        {
+          fill: () => {
+            const p = this.selectedBuilding();
+            if (p) this.send?.('debug.fillStorage', { entity: p.eid });
+          },
+        },
+        'fill',
+      )
+      .name('fill storage (selected building)');
+    this.fillCtl.hide();
+    const jf = this.gui.addFolder('Logistics jobs');
+    this.jobsEl = document.createElement('pre');
+    this.jobsEl.className = 'debug-jobs';
+    jf.$children.append(this.jobsEl);
     this.gui.hide();
+  }
+
+  /** Refresh live stats and the job list (a few times a second while visible). */
+  update(dt: number): void {
+    const g = this.game;
+    this.stats.drones = g.drones.droneCount;
+    this.stats.jobs = g.logistics.size;
+    this.stats.sites = g.construction.sites().length;
+    if (!this.visible) return;
+    this.fillCtl.show(this.selectedBuilding() !== null);
+    this.t -= dt;
+    if (this.t > 0) return;
+    this.t = 0.3;
+    const name = (eid: number) => (eid < 0 ? 'carried' : eid === g.coreEid ? 'core' : `#${eid}`);
+    const lines = g.logistics
+      .list()
+      .map((j) => `${j.id} ${j.kind.padEnd(7)} ${j.qty}×${j.item} ${name(j.from)}→${name(j.to)} p${j.priority} d#${j.drone} ${j.stage}`);
+    this.jobsEl.textContent = lines.length ? lines.join('\n') : '(no jobs)';
+  }
+
+  private selectedBuilding(): Pick | null {
+    const p = this.selected?.() ?? null;
+    return p && (p.kind === 'building' || p.kind === 'core') ? p : null;
+  }
+
+  /** A new folder in the panel (other debug tools add themselves, e.g. the perf HUD). */
+  addFolder(title: string): GUI {
+    return this.gui.addFolder(title);
   }
 
   toggle(): void {

@@ -1,34 +1,73 @@
 /**
- * Station rendering from the tile grid: floor tiles, hull walls (straight/corner/door picked
- * from neighbours), the Core (the AI's body), and tractor-array buildings. Rebuilt when the
- * structure changes; wall integrity tints walls and hull hits flash them.
+ * Station rendering from the tile grid: floor tiles, hull walls (autotiled from a 4-neighbour
+ * mask: runs, corners, tees and crosses share one height and thickness), doors (two low side
+ * jambs + a panel that slides open; nothing over the opening, so a door reads as one from above), the Core (the AI's body), and tractor-array buildings.
+ *
+ * Floors, walls and doors are instanced (one InstancedMesh per model part), rebuilt only when
+ * the structure changes. Only damaged or flashing walls and moving doors are touched per frame.
  */
 import * as THREE from 'three';
 import type { Game } from '../../game/game';
 import { Building, Position } from '../../sim/ecs/components';
 import { queryEntities, store } from '../../sim/ecs/world';
 import { MAX_INTEGRITY, TileKind, type TileGrid } from '../../sim/grid/tileGrid';
+import { getBox, total } from '../../sim/inventory/inventory';
 import { isHullKind } from '../../sim/station/station';
 import { loadModel, normalizedClone, placeholderRoot } from '../assets';
+import { setDimmed } from '../effects/noPower';
+import { InstancedPiece, unitParts } from '../instancedPiece';
+import {
+  DOOR_JAMB,
+  DOOR_PANEL,
+  DOOR_PANEL_MODEL,
+  DOOR_SPEED,
+  FLOOR_MODEL,
+  FLOOR_THICKNESS,
+  TONES,
+  WALL_HEIGHT,
+  WALL_MODEL,
+  WALL_THICKNESS,
+} from '../stationKit';
+import { floorPanelMaterial } from '../surfaceShaders';
+import { E, N, S, W, wallSegments } from '../wallAutotile';
 
-const STATION = 'kenney/space-station-kit/models';
 const SPACE = 'kenney/space-kit/models';
 
 /** Floor top sits at y = 0 (the play plane). */
 const FLOOR_Y = -0.3;
+const UP = new THREE.Vector3(0, 1, 0);
 
-interface WallView {
-  obj: THREE.Object3D;
-  mats: THREE.MeshStandardMaterial[];
-  flash: number;
+interface WallRef {
+  piece: InstancedPiece;
+  index: number;
+  tone: THREE.Color;
+}
+
+interface DoorView {
+  tile: number;
+  x: number;
+  z: number;
+  alongZ: boolean;
+  panel: number;
+  /** 0 closed .. 1 open (animated). */
+  open: number;
+  shown: number;
+  airlock: boolean;
 }
 
 interface ArrayView {
   root: THREE.Group;
   dish: THREE.Object3D;
+  lightMat: THREE.MeshStandardMaterial;
   spawnT: number;
   yaw: number;
+  /** Idle spin speed factor, eased 0..1 (0 when unpowered or the hold is full). */
+  spin: number;
 }
+
+/** Idle dish spin (rad/s) and how fast it eases up / down (1/s). */
+const ARRAY_SPIN = 0.4;
+const ARRAY_SPIN_EASE = 1.5;
 
 const easeOutBack = (t: number) => {
   const c1 = 1.70158;
@@ -43,7 +82,26 @@ export class StationView {
   readonly coreEye = new THREE.Vector3();
 
   private readonly tiles = new THREE.Group();
-  private readonly walls = new Map<number, WallView>();
+  /** Wall tile -> its instances (column + arms, or one run). */
+  private readonly walls = new Map<number, WallRef[]>();
+  private doors: DoorView[] = [];
+  private damaged: number[] = [];
+  private readonly flash = new Map<number, number>();
+  private seenVersion = -1;
+  private floorPiece: InstancedPiece | null = null;
+  private wallPiece: InstancedPiece | null = null;
+  private doorJambs: InstancedPiece | null = null;
+  private doorPanels: InstancedPiece | null = null;
+  /** Interpolated drone positions (set by the renderer): doors open for nearby drones. */
+  dronePoses: ReadonlyMap<number, { x: number; z: number }> | null = null;
+  private readonly droneTiles = new Set<number>();
+  private readonly m = new THREE.Matrix4();
+  private readonly q = new THREE.Quaternion();
+  private readonly p = new THREE.Vector3();
+  private readonly s = new THREE.Vector3();
+  private readonly c = new THREE.Color();
+  private readonly c2 = new THREE.Color();
+  private readonly c3 = new THREE.Color();
   private readonly arrays = new Map<number, ArrayView>();
   private models: Record<string, THREE.Object3D> = {};
   private builtGrid: TileGrid | null = null;
@@ -91,10 +149,9 @@ export class StationView {
 
   async load(): Promise<void> {
     const paths: Record<string, string> = {
-      floor: `${STATION}/floor.glb`,
-      wall: `${STATION}/wall.glb`,
-      corner: `${STATION}/wall-corner.glb`,
-      door: `${STATION}/wall-door.glb`,
+      wall: WALL_MODEL,
+      doorPanel: DOOR_PANEL_MODEL,
+      floor: FLOOR_MODEL,
       coreBase: `${SPACE}/structure_detailed.glb`,
       coreMachine: `${SPACE}/machine_generatorLarge.glb`,
       dish: `${SPACE}/satelliteDish.glb`,
@@ -109,13 +166,19 @@ export class StationView {
     const machine = normalizedClone(this.models.coreMachine, { size: 1.3 });
     machine.position.y = 0.02;
     this.coreBody.add(base, machine);
+
+    const piece = (key: string, opts: ConstructorParameters<typeof InstancedPiece>[2]) =>
+      new InstancedPiece(this.tiles, unitParts(this.models[key]!), opts);
+    this.floorPiece = piece('floor', { receiveShadow: true, material: floorPanelMaterial });
+    this.wallPiece = piece('wall', { castShadow: true, receiveShadow: true });
+    this.doorJambs = piece('wall', { castShadow: true, receiveShadow: true });
+    this.doorPanels = piece('doorPanel', { castShadow: true, receiveShadow: true });
     this.builtVersion = -1;
   }
 
   /** Wall integrity flash (hull hit). */
   flashWall(tile: number): void {
-    const w = this.walls.get(tile);
-    if (w) w.flash = 1;
+    if (this.walls.has(tile)) this.flash.set(tile, 1);
   }
 
   /** Squash-and-stretch the Core (capture). */
@@ -134,17 +197,8 @@ export class StationView {
     const grid = this.game.station.grid;
     if (grid !== this.builtGrid || grid.structureVersion !== this.builtVersion) this.rebuild(grid);
 
-    // Wall integrity tint + hit flash.
-    for (const [tile, w] of this.walls) {
-      const max = MAX_INTEGRITY[grid.kinds[tile] as TileKind] || 1;
-      const health = Math.max(0, Math.min(1, grid.integrity[tile] / max));
-      w.flash = Math.max(0, w.flash - dt * 3.5);
-      for (const m of w.mats) {
-        m.color.setRGB(1, 0.55 + 0.45 * health, 0.45 + 0.55 * health);
-        m.emissive.setRGB(1.0, 0.35, 0.08);
-        m.emissiveIntensity = w.flash * 2.5 + (1 - health) * 0.25 * (0.6 + 0.4 * Math.sin(this.time * 6 + tile));
-      }
-    }
+    this.updateWalls(dt, grid);
+    this.updateDoors(dt, grid);
 
     // Core: position, idle motion, squash recovery.
     const g = this.game;
@@ -179,6 +233,13 @@ export class StationView {
     return true;
   }
 
+  /** The collector's hold is full (read-only: no box yet = empty). */
+  private holdFull(eid: number): boolean {
+    const box = getBox(this.game.sim.world, eid, 'output');
+    if (!box) return false;
+    return total(box.items) >= (box.capacity ?? this.game.config.collectorStorage);
+  }
+
   private updateArrays(dt: number, targetOf: (eid: number) => THREE.Vector3 | null): void {
     const w = this.game.sim.world;
     const b = store(w, Building);
@@ -198,26 +259,37 @@ export class StationView {
           new THREE.MeshStandardMaterial({ color: 0x30363d, metalness: 0.6, roughness: 0.5 }),
         );
         pad.position.y = -0.06;
-        const light = new THREE.Mesh(
-          new THREE.SphereGeometry(0.06, 8, 8),
-          new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(0.3, 1, 0.8), emissiveIntensity: 4 }),
-        );
+        const lightMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(0.3, 1, 0.8), emissiveIntensity: 4 });
+        const light = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), lightMat);
         light.position.set(0.32, 0.05, 0.32);
         root.add(pad, dish, light);
         this.group.add(root);
-        a = { root, dish, spawnT: 0, yaw: 0 };
+        a = { root, dish, lightMat, spawnT: 0, yaw: eid, spin: 1 };
         this.arrays.set(eid, a);
       }
       a.spawnT = Math.min(1, a.spawnT + dt / 0.45);
       a.root.scale.setScalar(Math.max(0.001, easeOutBack(a.spawnT)));
       a.root.position.set(pos.x[eid]!, 0, pos.y[eid]!);
-      const t = targetOf(eid);
-      const idle = this.time * 0.4 + eid;
-      const want = t ? Math.atan2(t.x - a.root.position.x, t.z - a.root.position.z) : idle;
-      let d = want - a.yaw;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      a.yaw += d * (1 - Math.exp(-(t ? 10 : 1) * dt));
+      // Power light: green when powered, steady amber when the hold is full, blinking red when
+      // unpowered. The dish spins only while it can collect; otherwise the spin eases to a stop.
+      const powered = this.game.collectorPowered(eid);
+      const full = this.holdFull(eid);
+      setDimmed(a.dish, !powered); // badge + outline: BuildingsView (NoPowerMarkers)
+      if (!powered) a.lightMat.emissive.setRGB(Math.sin(this.time * 2 * Math.PI) > 0 ? 1.6 : 0.15, 0.08, 0.05);
+      else if (full) a.lightMat.emissive.setRGB(1.4, 0.75, 0.1);
+      else a.lightMat.emissive.setRGB(0.3, 1, 0.8);
+      const active = powered && !full;
+      a.spin += ((active ? 1 : 0) - a.spin) * (1 - Math.exp(-ARRAY_SPIN_EASE * dt));
+      const t = active ? targetOf(eid) : null;
+      if (t) {
+        const want = Math.atan2(t.x - a.root.position.x, t.z - a.root.position.z);
+        let d = want - a.yaw;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        a.yaw += d * (1 - Math.exp(-10 * dt));
+      } else {
+        a.yaw = (a.yaw + ARRAY_SPIN * a.spin * dt) % (Math.PI * 2);
+      }
       a.dish.rotation.y = a.yaw;
     }
     for (const [eid, a] of this.arrays) {
@@ -230,11 +302,24 @@ export class StationView {
   private rebuild(grid: TileGrid): void {
     this.builtGrid = grid;
     this.builtVersion = grid.structureVersion;
-    this.tiles.clear();
-    this.walls.clear();
-    if (!this.models.floor) return;
+    this.seenVersion = -1;
+    if (!this.wallPiece) return;
     const st = this.game.station;
+    this.floorPiece!.reset();
+    this.wallPiece.reset();
+    this.doorJambs!.reset();
+    this.doorPanels!.reset();
+    this.walls.clear();
+    this.doors = [];
+    this.damaged = [];
     const hull = (x: number, y: number) => grid.inBounds(x, y) && isHullKind(grid.kinds[grid.index(x, y)]);
+    const vac = (x: number, y: number) => !grid.inBounds(x, y) || grid.kinds[grid.index(x, y)] === TileKind.Vacuum;
+    const m = this.m;
+    const floorTone = this.c.setRGB(...TONES.floor).clone();
+    const wallTone = new THREE.Color(...TONES.wall);
+    const frameTone = new THREE.Color(...TONES.doorFrame);
+    // Under hull tiles, floors stop at the wall's outer face on sides facing vacuum.
+    const trim = (1 - WALL_THICKNESS) / 2;
     for (let i = 0; i < grid.size; i++) {
       const k = grid.kinds[i];
       if (k === TileKind.Vacuum) continue;
@@ -242,40 +327,129 @@ export class StationView {
       const ty = grid.yOf(i);
       const x = st.tileCenterX(tx);
       const z = st.tileCenterZ(ty);
-      const floor = normalizedClone(this.models.floor, { size: 1 });
-      floor.position.set(x, FLOOR_Y, z);
-      this.tiles.add(floor);
+      let x0 = -0.5;
+      let x1 = 0.5;
+      let z0 = -0.5;
+      let z1 = 0.5;
+      if (isHullKind(k)) {
+        if (vac(tx - 1, ty)) x0 += trim;
+        if (vac(tx + 1, ty)) x1 -= trim;
+        if (vac(tx, ty - 1)) z0 += trim;
+        if (vac(tx, ty + 1)) z1 -= trim;
+      }
+      this.q.identity();
+      m.compose(this.p.set(x + (x0 + x1) / 2, -FLOOR_THICKNESS, z + (z0 + z1) / 2), this.q, this.s.set(x1 - x0, FLOOR_THICKNESS, z1 - z0));
+      this.floorPiece!.push(m, floorTone);
       if (!isHullKind(k)) continue;
 
-      const n = hull(tx, ty - 1);
-      const s = hull(tx, ty + 1);
-      const e = hull(tx + 1, ty);
-      const w = hull(tx - 1, ty);
-      const horiz = e || w;
-      const vert = n || s;
-      let obj: THREE.Object3D;
+      const mask = (hull(tx, ty - 1) ? N : 0) | (hull(tx + 1, ty) ? E : 0) | (hull(tx, ty + 1) ? S : 0) | (hull(tx - 1, ty) ? W : 0);
       if (k !== TileKind.Wall) {
-        obj = normalizedClone(this.models.door, { size: 1, stretch: [1, 1, 2.6] });
-        obj.rotation.y = horiz ? 0 : Math.PI / 2;
-      } else if (horiz && vert) {
-        obj = normalizedClone(this.models.corner, { size: 1 });
-      } else {
-        obj = normalizedClone(this.models.wall, { size: 1, stretch: [1, 1, 2.6] });
-        obj.rotation.y = horiz || !vert ? 0 : Math.PI / 2;
+        const alongZ = !(mask & (E | W)) && !!(mask & (N | S));
+        this.q.setFromAxisAngle(UP, alongZ ? Math.PI / 2 : 0);
+        // Two jambs at the ends of the run; the panel (placed by updateDoors) sits between them.
+        const jo = 0.5 - DOOR_JAMB.width / 2;
+        for (const side of [-1, 1]) {
+          m.compose(this.p.set(x + (alongZ ? 0 : side * jo), 0, z + (alongZ ? side * jo : 0)), this.q, this.s.set(DOOR_JAMB.width, DOOR_JAMB.height, DOOR_JAMB.thickness));
+          this.doorJambs!.push(m, frameTone);
+        }
+        m.compose(this.p.set(x, 0, z), this.q, this.s.set(DOOR_PANEL.width, DOOR_PANEL.height, DOOR_PANEL.thickness));
+        const panel = this.doorPanels!.push(m, frameTone);
+        this.doors.push({ tile: i, x, z, alongZ, panel, open: grid.doorOpen[i] ? 1 : 0, airlock: k === TileKind.Airlock, shown: -1 });
+        continue;
       }
-      obj.position.set(x, FLOOR_Y + 0.3, z);
-      // Per-wall materials so integrity tint / hit flash are independent.
-      const mats: THREE.MeshStandardMaterial[] = [];
-      obj.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (!m.isMesh) return;
-        const src = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
-        const mat = src.clone();
-        m.material = mat;
-        mats.push(mat);
-      });
-      this.tiles.add(obj);
-      this.walls.set(i, { obj, mats, flash: 0 });
+      const segs = wallSegments(mask, WALL_THICKNESS);
+      const refs: WallRef[] = [];
+      for (const seg of segs) {
+        const piece = this.wallPiece;
+        const tone = wallTone;
+        this.q.setFromAxisAngle(UP, seg.alongZ ? Math.PI / 2 : 0);
+        m.compose(this.p.set(x + seg.x, 0, z + seg.z), this.q, this.s.set(seg.length, WALL_HEIGHT, WALL_THICKNESS));
+        refs.push({ piece, index: piece.push(m, tone), tone });
+      }
+      this.walls.set(i, refs);
+    }
+    for (const p of [this.floorPiece!, this.wallPiece, this.doorJambs!, this.doorPanels!]) p.commit();
+  }
+
+  /** Integrity tint + hit flash, only for walls that are damaged or flashing. */
+  private updateWalls(dt: number, grid: TileGrid): void {
+    if (grid.version !== this.seenVersion) {
+      this.seenVersion = grid.version;
+      const was = new Set(this.damaged);
+      this.damaged = [];
+      for (const tile of this.walls.keys()) {
+        const max = MAX_INTEGRITY[grid.kinds[tile] as TileKind] || 1;
+        if (grid.integrity[tile] < max) this.damaged.push(tile);
+        else if (was.has(tile)) this.tintWall(tile, 1, 0);
+      }
+    }
+    for (const [tile, f] of this.flash) {
+      const nf = Math.max(0, f - dt * 3.5);
+      if (nf <= 0) this.flash.delete(tile);
+      else this.flash.set(tile, nf);
+      if (!this.damaged.includes(tile)) this.tintWall(tile, this.health(grid, tile), nf);
+    }
+    for (const tile of this.damaged) this.tintWall(tile, this.health(grid, tile), this.flash.get(tile) ?? 0);
+  }
+
+  private health(grid: TileGrid, tile: number): number {
+    const max = MAX_INTEGRITY[grid.kinds[tile] as TileKind] || 1;
+    return Math.max(0, Math.min(1, grid.integrity[tile] / max));
+  }
+
+  private tintWall(tile: number, health: number, flash: number): void {
+    const refs = this.walls.get(tile);
+    if (!refs) return;
+    const pulse = (1 - health) * 0.35 * (0.6 + 0.4 * Math.sin(this.time * 6 + tile));
+    for (const r of refs) {
+      this.c.copy(r.tone).multiply(this.c2.setRGB(1, 0.55 + 0.45 * health, 0.45 + 0.55 * health));
+      this.c.r += flash * 2.5 + pulse;
+      this.c.g += flash * 0.9 + pulse * 0.3;
+      this.c.b += flash * 0.2;
+      r.piece.setColor(r.index, this.c);
+    }
+  }
+
+  /** Door panels slide open while the door is open or a drone is on / next to it. */
+  private updateDoors(dt: number, grid: TileGrid): void {
+    if (this.doors.length === 0) return;
+    const near = this.droneTiles;
+    near.clear();
+    const st = this.game.station;
+    for (const p of this.dronePoses?.values() ?? []) {
+      const tx = st.worldToTileX(p.x);
+      const ty = st.worldToTileY(p.z);
+      if (grid.inBounds(tx, ty)) near.add(grid.index(tx, ty));
+    }
+    const w = grid.width;
+    const closed = this.c3;
+    for (const d of this.doors) {
+      const t = d.tile;
+      const x = t % w;
+      let want = grid.doorOpen[t] === 1;
+      if (!want && near.size > 0)
+        for (let dy = -1; dy <= 1 && !want; dy++)
+          for (let dx = -1; dx <= 1 && !want; dx++) {
+            if (x + dx < 0 || x + dx >= w) continue;
+            if (near.has(t + dy * w + dx)) want = true;
+          }
+      const target = want ? 1 : 0;
+      d.open += Math.sign(target - d.open) * Math.min(Math.abs(target - d.open), dt * DOOR_SPEED);
+      if (d.open === d.shown) continue;
+      d.shown = d.open;
+      const k = d.open * d.open * (3 - 2 * d.open);
+      const off = k * DOOR_PANEL.slide;
+      this.q.setFromAxisAngle(UP, d.alongZ ? Math.PI / 2 : 0);
+      this.m.compose(
+        this.p.set(d.x + (d.alongZ ? 0 : off), 0, d.z - (d.alongZ ? off : 0)),
+        this.q,
+        this.s.set(DOOR_PANEL.width, DOOR_PANEL.height, DOOR_PANEL.thickness),
+      );
+      this.doorPanels!.setMatrix(d.panel, this.m);
+      const tc = d.airlock ? TONES.airlock : TONES.doorClosed;
+      closed.setRGB(tc[0], tc[1], tc[2]);
+      this.c.setRGB(...TONES.doorOpen);
+      this.doorPanels!.setColor(d.panel, closed.lerp(this.c, k));
     }
   }
 }

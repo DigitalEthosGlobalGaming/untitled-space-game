@@ -90,6 +90,11 @@ export class RoomSystem {
   allRooms(): IterableIterator<Room> {
     return this.rooms.values();
   }
+  /** Grid version the rooms were last synced to (changes when room layout may have changed). */
+  get version(): number {
+    return this.syncedVersion;
+  }
+
   get roomCount(): number {
     return this.rooms.size;
   }

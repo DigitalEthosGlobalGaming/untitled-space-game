@@ -20,12 +20,12 @@ describe('Sim', () => {
     sim.step();
     expect(sim.paused).toBe(true);
     const t = sim.tick;
-    sim.enqueue(makeCommand('research.queue', { node: 'power_basics' }, 'p1', 0));
+    sim.enqueue(makeCommand('research.queue', { node: 'core_uplink' }, 'p1', 0));
     sim.step();
     sim.step();
     expect(sim.tick).toBe(t);
     expect(ran).toBe(1);
-    expect(sim.research.active).toBe('power_basics');
+    expect(sim.research.active).toBe('core_uplink');
     sim.enqueue(makeCommand('game.resume', {}, 'p1', 0));
     sim.step();
     expect(sim.paused).toBe(false);
@@ -34,26 +34,33 @@ describe('Sim', () => {
 
   it('enforces research visibility and unlocks', () => {
     const sim = makeSim();
-    sim.enqueue(makeCommand('research.queue', { node: 'smelting' }, 'p1', 0));
-    sim.enqueue(makeCommand('build.place', { building: 'smelter', x: 0, y: 0, rotation: 0 }, 'p1', 0));
-    sim.enqueue(makeCommand('build.place', { building: 'storage_crate', x: 0, y: 0, rotation: 0 }, 'p1', 0));
+    // A new game has nothing constructible; the root node unlocks the structure palette.
+    expect(sim.isBuildingUnlocked('platform')).toBe(false);
+    sim.completeResearch('core_uplink');
+    sim.enqueue(makeCommand('research.queue', { node: 'drone_chargers' }, 'p1', 0));
+    sim.enqueue(makeCommand('build.place', { building: 'charger', x: 0, y: 0, rotation: 0 }, 'p1', 0));
+    sim.enqueue(makeCommand('build.place', { building: 'platform', x: 0, y: 0, rotation: 0 }, 'p1', 0));
     sim.step();
     expect(sim.commandResults.map((r) => r.ok)).toEqual([false, false, true]);
     expect(sim.events.read('build.requested')).toHaveLength(1);
     expect(sim.events.read('command.rejected')).toHaveLength(2);
 
-    sim.completeResearch('power_basics');
-    expect(sim.isBuildingUnlocked('solar_panel')).toBe(true);
-    sim.enqueue(makeCommand('research.queue', { node: 'smelting' }, 'p1', sim.tick));
-    sim.enqueue(makeCommand('research.queue', { node: 'circuit_fabrication' }, 'p1', sim.tick));
+    sim.completeResearch('core_uplink');
+    sim.completeResearch('power_distribution');
+    expect(sim.isBuildingUnlocked('power_node')).toBe(true);
+    expect(sim.isBuildingUnlocked('charger')).toBe(false);
+    sim.enqueue(makeCommand('research.queue', { node: 'drone_chargers' }, 'p1', sim.tick));
+    sim.enqueue(makeCommand('research.queue', { node: 'battery_banks' }, 'p1', sim.tick));
     sim.step();
-    expect(sim.research.active).toBe('smelting');
+    expect(sim.research.active).toBe('drone_chargers');
     expect(sim.commandResults[1]!.ok).toBe(false); // not yet visible
-    sim.completeResearch('smelting');
+    sim.completeResearch('drone_chargers');
+    expect(sim.isBuildingUnlocked('charger')).toBe(true);
     expect(sim.research.active).toBeNull();
-    sim.enqueue(makeCommand('research.queue', { node: 'circuit_fabrication' }, 'p1', sim.tick));
+    sim.completeResearch('solar_arrays');
+    sim.enqueue(makeCommand('research.queue', { node: 'battery_banks' }, 'p1', sim.tick));
     sim.step();
-    expect(sim.research.active).toBe('circuit_fabrication');
+    expect(sim.research.active).toBe('battery_banks');
   });
 
   it('spawns buildings from defs with slots and handles priority', () => {

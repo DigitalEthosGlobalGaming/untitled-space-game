@@ -99,4 +99,20 @@ describe('AtmosphereSystem', () => {
     atmo2.restore(snap);
     expect(atmo2.pressureAt(a)).toBeCloseTo(0.8);
   });
+
+  it('snapshot order is stable across save/load, whatever order rooms were created in', () => {
+    const { g, rooms, atmo, a, b } = setup();
+    // Separate outside platform patches created after the rooms (incremental ids, later flood starts).
+    for (const x of [12, 0]) g.setKind(g.index(x, 6), TileKind.Floor);
+    g.setKind(g.index(12, 0), TileKind.Floor);
+    rooms.update();
+    atmo.fillRoom(rooms.roomId[b], 0.5);
+    atmo.fillRoom(rooms.roomId[a], 0.8);
+    const snap = atmo.snapshot();
+    const tiles = snap.rooms.map((r) => r.tile);
+    expect(tiles).toEqual([...tiles].sort((x, y) => x - y));
+    const atmo2 = new AtmosphereSystem(new RoomSystem(TileGrid.fromSnapshot(g.snapshot())));
+    atmo2.restore(JSON.parse(JSON.stringify(snap)));
+    expect(atmo2.snapshot()).toEqual(snap);
+  });
 });

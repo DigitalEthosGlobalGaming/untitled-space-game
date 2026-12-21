@@ -74,6 +74,24 @@ export interface WallRect {
   h?: number;
 }
 
+/** A rectangle of station floor (platform) tiles: static, no hit reports. Tile coordinates. */
+export interface FloorRect {
+  tx: number;
+  tz: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Collision groups ((memberships << 16) | filter). Floor colliders are in their own group; a body
+ * set to ignore the floor (held by a beam, or still overlapping a just-built tile) drops it from
+ * its filter. Groups live on the colliders, so they're in the Rapier snapshot.
+ */
+const FLOOR_GROUP = 0x0002;
+const FLOOR_GROUPS = (FLOOR_GROUP << 16) | 0xffff;
+const BODY_SOLID = 0xffffffff;
+const BODY_NO_FLOOR = 0xffff0000 + (0xffff & ~FLOOR_GROUP);
+
 /** Stride of the internal Float64 state arrays: x, z, rotY, vx, vz, angVel. */
 export const STATE_STRIDE = 6;
 /**
@@ -118,6 +136,9 @@ export class PhysicsWorld {
   private walls: WallRect[] = [];
   private wallBodies: RigidBody[] = [];
   private readonly wallIndexByCollider = new Map<number, number>();
+
+  // Station floor: one fixed body per chunk key, one cuboid collider per merged rect.
+  private floorChunks = new Map<number, { rects: FloorRect[]; body: RigidBody }>();
 
   // Wall hits for the last step (flat arrays, reused).
   private hitCount = 0;
@@ -353,6 +374,60 @@ export class PhysicsWorld {
     }
   }
 
+  /**
+   * Replace the floor colliders of one chunk (`key` is the caller's chunk id). Empty `rects`
+   * removes the chunk. Floor contacts are never reported as wall hits.
+   */
+  setFloorChunk(key: number, rects: readonly FloorRect[]): void {
+    const old = this.floorChunks.get(key);
+    if (old) {
+      this.world.removeRigidBody(old.body);
+      this.floorChunks.delete(key);
+    }
+    if (rects.length === 0) return;
+    const R = this.R;
+    const ts = this.tileSize;
+    const body = this.world.createRigidBody(R.RigidBodyDesc.fixed());
+    for (const r of rects) {
+      const hx = (r.w * ts) / 2;
+      const hz = (r.h * ts) / 2;
+      this.world.createCollider(
+        R.ColliderDesc.cuboid(hx, this.wallHalfHeight, hz)
+          .setTranslation(this.originX + r.tx * ts + hx, 0, this.originZ + r.tz * ts + hz)
+          .setRestitution(0.3)
+          .setFriction(0.1)
+          .setCollisionGroups(FLOOR_GROUPS),
+        body,
+      );
+    }
+    this.floorChunks.set(key, { rects: rects.map((r) => ({ ...r })), body });
+  }
+
+  /** Remove every floor collider. */
+  clearFloors(): void {
+    for (const c of this.floorChunks.values()) this.world.removeRigidBody(c.body);
+    this.floorChunks.clear();
+  }
+
+  /** Floor rects per chunk key (sorted by key). */
+  floorChunkRects(): [number, readonly FloorRect[]][] {
+    return [...this.floorChunks.entries()].sort((a, b) => a[0] - b[0]).map(([k, c]) => [k, c.rects]);
+  }
+
+  /** Whether a body collides with floor colliders (default true). */
+  collidesWithFloor(entityId: number): boolean {
+    const h = this.colliderByEntity.get(entityId);
+    const c = h === undefined ? null : this.world.getCollider(h);
+    return !c || c.collisionGroups() >>> 0 === BODY_SOLID;
+  }
+
+  /** Let a body pass over floor colliders (false) or collide with them (true). */
+  setFloorCollision(entityId: number, on: boolean): void {
+    const h = this.colliderByEntity.get(entityId);
+    const c = h === undefined ? null : this.world.getCollider(h);
+    c?.setCollisionGroups(on ? BODY_SOLID : BODY_NO_FLOOR);
+  }
+
   get wallRects(): readonly WallRect[] {
     return this.walls;
   }
@@ -455,6 +530,9 @@ export class PhysicsWorld {
         mass: this.masses[s],
       })),
       walls: this.walls.map((r, i) => ({ ...r, body: this.wallBodies[i].handle })),
+      floors: [...this.floorChunks.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([key, c]) => ({ key, body: c.body.handle, rects: c.rects.map((r) => ({ ...r })) })),
       wallColliders: [...this.wallIndexByCollider.entries()],
       cur: Array.from(this.cur.subarray(0, n)),
       prev: Array.from(this.prev.subarray(0, n)),
@@ -500,6 +578,12 @@ export class PhysicsWorld {
     });
     this.wallIndexByCollider.clear();
     for (const [h, i] of st.wallColliders) this.wallIndexByCollider.set(h, i);
+    this.floorChunks.clear();
+    for (const f of st.floors ?? []) {
+      const body = this.world.getRigidBody(f.body);
+      if (!body) throw new Error('physics: floor body missing from snapshot');
+      this.floorChunks.set(f.key, { rects: f.rects.map((r) => ({ ...r })), body });
+    }
     this.hitCount = 0;
   }
 
@@ -596,6 +680,8 @@ export interface PhysicsState {
   rapier: string;
   bodies: { id: number; handle: number; collider: number; mass: number }[];
   walls: (WallRect & { body: number })[];
+  /** Station floor chunks (absent in saves from before floors had colliders). */
+  floors?: { key: number; body: number; rects: FloorRect[] }[];
   wallColliders: [number, number][];
   cur: number[];
   prev: number[];

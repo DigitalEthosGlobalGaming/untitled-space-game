@@ -129,6 +129,16 @@ export class Pathfinder {
     return comp[start] === comp[goal];
   }
 
+  /** Connected-component label of a walkable tile (-1 if not walkable). */
+  componentOf(tile: number, flags = 0): number {
+    this.sync();
+    const walk = this.walk.get(flags);
+    if (walk[tile] !== 1) return -1;
+    let comp = this.components[flags];
+    if (!comp) comp = this.components[flags] = labelComponents(this.grid.width, this.grid.height, walk);
+    return comp[tile]!;
+  }
+
   private store(key: number, flags: number, start: number, goal: number, result: PathResult | null): void {
     const w = this.grid.width;
     let x0 = Math.min(start % w, goal % w);

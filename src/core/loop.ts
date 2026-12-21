@@ -54,6 +54,8 @@ export class FixedStepLoop {
   private readonly clock: Clock;
   private readonly requestFrame: ((cb: (time: number) => void) => number) | undefined;
   private readonly cancelFrame: ((handle: number) => void) | undefined;
+  /** Use the frame callback's timestamp (vsync-aligned) instead of reading the clock. */
+  private readonly useFrameTime: boolean;
 
   private accumulator = 0;
   private lastTime: number | null = null;
@@ -70,6 +72,10 @@ export class FixedStepLoop {
     this.stepFn = opts.step;
     this.renderFn = opts.render;
     this.clock = opts.clock ?? performanceClock;
+    // requestAnimationFrame's timestamp is the frame's vsync time (same timebase as
+    // performance.now()). Reading the clock inside the callback instead adds however late the
+    // callback started (input handlers, GC, layout) to alpha, which reads as positional judder.
+    this.useFrameTime = !opts.clock;
     const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame : undefined;
     const caf = typeof cancelAnimationFrame !== 'undefined' ? cancelAnimationFrame : undefined;
     this.requestFrame = opts.requestFrame ?? (raf ? (cb) => raf(cb) : undefined);
@@ -145,9 +151,9 @@ export class FixedStepLoop {
 
   private schedule(): void {
     if (!this._running || !this.requestFrame) return;
-    this.handle = this.requestFrame(() => {
+    this.handle = this.requestFrame((time) => {
       if (!this._running) return;
-      this.frame();
+      this.frame(this.useFrameTime && Number.isFinite(time) ? time : this.clock.now());
       this.schedule();
     });
   }

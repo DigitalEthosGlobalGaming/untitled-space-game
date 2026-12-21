@@ -55,7 +55,7 @@ describe('save round-trip', () => {
   it('restores identical state and continues deterministically', () => {
     const a = makeSim();
     a.spawn('building', 'core', 0, 0);
-    a.enqueue(makeCommand('research.queue', { node: 'power_basics' }, 'host', 0));
+    a.enqueue(makeCommand('research.queue', { node: 'core_uplink' }, 'host', 0));
     for (let i = 0; i < 60; i++) a.step();
     a.enqueue(makeCommand('beam.aim', { target: { x: 3, y: 4 } }, 'host', a.tick + 5));
     a.completeResearch('tractor_tuning');
@@ -66,7 +66,7 @@ describe('save round-trip', () => {
     expect(warnings).toEqual([]);
     expect(b.tick).toBe(a.tick);
     expect(snapshotSim(b)).toEqual(snapshotSim(a));
-    expect(b.modifiers.getStat('core', 'beamSpeed')).toBeCloseTo(8.75);
+    expect(b.modifiers.getStat('core', 'beamSpeed')).toBeCloseTo(8.4);
 
     for (let i = 0; i < 80; i++) {
       a.step();

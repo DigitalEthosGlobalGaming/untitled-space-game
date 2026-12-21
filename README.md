@@ -43,7 +43,8 @@ Rules: all state changes go through commands or systems; all randomness through 
 ### Adding content
 
 - **Item:** add a `defineItem({...})` entry to `src/content/base/items.ts`. Give it `smeltsInto` if it can be smelted.
-- **Building / robot:** add a `defineBuilding` / `defineRobot` entry. List behaviour ids in `behaviours`. Gate it with `startsUnlocked` or a research node's `unlocks`.
+- **Building / robot:** add a `defineBuilding` / `defineRobot` entry. List behaviour ids in `behaviours`. Gate it with `startsUnlocked` or a research node's `unlocks`. `group` picks its build-menu group; `placeholder: true` hides a def with no behaviour yet from the build menu (research may not unlock it).
+- **Research node:** a `defineResearch` entry in `content/base/research.ts`. A node is visible once all its `prerequisites` are unlocked (the root has none); `revealedBy` adds optional extra gates. Its `cost` is requested by the Core and delivered by drones (`sim/research/researchProgress.ts`); on completion its `unlocks` and `modifiers` apply. `branch` + optional `layout: { lane, ring }` place it in the radial tree screen.
 - **New behaviour:** write a module `{ id, components?, systems?, think?, attach?, detach?, trigger? }` and register it with `behaviours.define(id, () => module)`. Use `{ replace: true }` to swap out one of the placeholders in `content/base/behaviours.ts`.
 - **Recipe / loot / debris / research / storyteller event:** one `define*` entry in the matching `content/base/*.ts` file. `createRegistry` reports dangling ids at startup.
 - **Command:** add the type to `CommandPayloads` using declaration merging, then `sim.commands.register(type, handler)`.

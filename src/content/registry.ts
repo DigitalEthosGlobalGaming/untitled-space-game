@@ -233,6 +233,8 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
   for (const d of r.items.all()) {
     const w = `item '${d.id}'`;
     if (!(d.stackSize >= 1)) errors.push(`${w}: stackSize must be >= 1`);
+    // 'none' is the storage filter value for "accept nothing" (sim/inventory STORAGE_FILTER_NONE).
+    if (d.id === 'none') errors.push(`${w}: 'none' is reserved`);
     for (const y of d.smeltsInto ?? []) {
       item(`${w} smeltsInto`, y.item);
       chance(`${w} smeltsInto`, y.chance);
@@ -245,6 +247,7 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
     const w = `building '${d.id}'`;
     if (!(d.footprint.w >= 1 && d.footprint.h >= 1)) errors.push(`${w}: footprint must be at least 1x1`);
     if (d.inputSlots < 0 || d.outputSlots < 0) errors.push(`${w}: negative slot count`);
+    if (d.tile && (d.footprint.w !== 1 || d.footprint.h !== 1)) errors.push(`${w}: tile defs must be 1x1`);
     qtys(`${w} buildCost`, d.buildCost);
     d.behaviours.forEach((b) => behaviour(w, b));
   }
@@ -302,12 +305,10 @@ function validate(r: ContentRegistry, errors: string[], behaviours: Set<string> 
     for (const m of d.modifiers) {
       if (m.scope.kind === 'def' && !r.statDef(m.scope.id)) errors.push(`${w}: modifier targets unknown def '${m.scope.id}'`);
     }
-    if (d.revealedBy.length === 0) errors.push(`${w}: revealedBy is empty (node can never be seen)`);
+    for (const b of d.unlocks.buildings ?? []) if (r.buildings.tryGet(b)?.placeholder) errors.push(`${w}: unlocks placeholder building '${b}'`);
     for (const rule of d.revealedBy) {
       if (rule.kind === 'nodeUnlocked' && !r.research.has(rule.node)) errors.push(`${w}: reveal rule references unknown node '${rule.node}'`);
       if (rule.kind === 'itemDiscovered') item(`${w} revealedBy`, rule.item);
-      if (rule.kind === 'prerequisiteUnlocked' && d.prerequisites.length === 0)
-        errors.push(`${w}: 'prerequisiteUnlocked' reveal rule but no prerequisites`);
     }
   }
   // Prerequisite cycles.

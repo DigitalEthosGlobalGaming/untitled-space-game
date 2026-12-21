@@ -1,0 +1,87 @@
+/**
+ * Pure mixing helpers: dB <-> gain, slider mapping, simple 2D spatialisation, and the voice
+ * limiter (max concurrent voices + cooldown per sound). No Howler/DOM here, so it tests headless.
+ */
+
+export function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+export function gainToDb(gain: number): number {
+  return gain <= 0 ? -Infinity : 20 * Math.log10(gain);
+}
+
+/** Settings slider (0..1) -> linear gain: squared, so the audible change spreads over the travel. */
+export function sliderToGain(s: number): number {
+  const c = Math.max(0, Math.min(1, s));
+  return c * c;
+}
+
+/** Inverse of sliderToGain, for turning a default dB level into a slider position. */
+export function dbToSlider(db: number): number {
+  return Math.sqrt(Math.min(1, dbToGain(db)));
+}
+
+export interface Spatial {
+  gain: number;
+  pan: number;
+}
+
+/**
+ * Attenuation and pan for a world sound. `dist` = distance from the camera's view centre on the
+ * play plane, `viewRadius` = roughly half the visible ground extent, `ndcX` = the sound's screen x
+ * in normalized device coords (-1 left .. 1 right, beyond for off-screen).
+ * Full level inside ~60% of the view, fading to silence at 2.5 view radii.
+ */
+export function spatialize(dist: number, viewRadius: number, ndcX: number): Spatial {
+  const r = Math.max(1, viewRadius);
+  const inner = 0.6 * r;
+  const outer = 2.5 * r;
+  const t = dist <= inner ? 0 : Math.min(1, (dist - inner) / (outer - inner));
+  const gain = (1 - t) * (1 - t);
+  const pan = Math.max(-1, Math.min(1, ndcX * 0.75));
+  return { gain, pan };
+}
+
+export interface VoiceRule {
+  maxVoices?: number;
+  cooldownMs?: number;
+}
+
+/**
+ * Per-sound voice limiting. A voice is counted from its start until `now + durationMs`; when a
+ * sound already has `maxVoices` live voices, or started less than `cooldownMs` ago, new starts are
+ * refused. So 30 drones finishing at once produce a few voices, not 30.
+ */
+export class VoiceLimiter {
+  private readonly voices = new Map<string, number[]>();
+  private readonly lastStart = new Map<string, number>();
+
+  /** Ask to start a voice of `id` at time `now` (ms). Returns true (and records it) if allowed. */
+  request(id: string, now: number, rule: VoiceRule, durationMs: number): boolean {
+    const last = this.lastStart.get(id);
+    if (rule.cooldownMs && last !== undefined && now - last < rule.cooldownMs) return false;
+    let live = this.voices.get(id);
+    if (live) {
+      live = live.filter((end) => end > now);
+      this.voices.set(id, live);
+    } else {
+      live = [];
+      this.voices.set(id, live);
+    }
+    if (rule.maxVoices !== undefined && live.length >= rule.maxVoices) return false;
+    live.push(now + Math.max(1, durationMs));
+    this.lastStart.set(id, now);
+    return true;
+  }
+
+  /** Live voices of `id` at time `now`. */
+  active(id: string, now: number): number {
+    return (this.voices.get(id) ?? []).filter((end) => end > now).length;
+  }
+
+  /** Forget every voice (e.g. after stopping all world sounds on pause). */
+  clear(filter?: (id: string) => boolean): void {
+    for (const id of this.voices.keys()) if (!filter || filter(id)) this.voices.delete(id);
+  }
+}

@@ -12,7 +12,7 @@ import { ThinkScheduler, type ThinkSchedulerOptions, type ThinkSchedulerState } 
 import type { BehaviourModule, BehaviourRegistry, SpawnableDef } from '../content/behaviours';
 import { Modifiers, type ModifierState } from '../content/modifiers';
 import type { ContentRegistry } from '../content/registry';
-import { isResearchAvailable, isResearchRevealed, type ResearchView } from '../content/research';
+import { isResearchAvailable, type ResearchView } from '../content/research';
 import { CommandQueue, type Command, type CommandResult, type Vec2 } from '../net/commands';
 import type { ComponentDef } from './ecs/component';
 import { Battery, Building, CORE_COMPONENTS, Debris, Position, Robot, Slots } from './ecs/components';
@@ -119,6 +119,8 @@ export class Sim {
   private readonly sections = new Map<string, StateSection>();
   private readonly modules = new Map<string, BehaviourModule>();
   private readonly componentDefs: ComponentDef[];
+  private readonly despawnHooks: ((eid: number) => void)[] = [];
+  private readonly researchRefundHooks: ((items: Record<string, number>) => void)[] = [];
 
   constructor(opts: SimOptions) {
     this.registry = opts.registry;
@@ -235,9 +237,19 @@ export class Sim {
     return eid;
   }
 
+  /**
+   * Run `fn(eid)` just before any entity is despawned (components still readable). Feature
+   * modules use it to release references (job reservations, claims) synchronously, because
+   * entity ids are recycled.
+   */
+  onDespawn(fn: (eid: number) => void): void {
+    this.despawnHooks.push(fn);
+  }
+
   despawn(eid: number): void {
     const w = this._world;
     if (!exists(w, eid)) return;
+    for (const fn of this.despawnHooks) fn(eid);
     const def = this.defOf(eid);
     if (def) {
       const ctx = this.context();
@@ -277,7 +289,11 @@ export class Sim {
     return !!r.startsUnlocked || this.unlockedBy('robots', id);
   }
 
-  /** Mark a node complete: unlocks, modifiers, events. Called by the research system. */
+  /**
+   * Mark a node complete: unlocks, modifiers, events. The research system calls it once every
+   * cost item has been delivered (and consumed); the debug panel may call it directly, in which
+   * case anything already delivered toward this node is refunded.
+   */
   completeResearch(id: string): void {
     const def = this.registry.research.get(id);
     if (this.research.unlocked.has(id)) return;
@@ -285,10 +301,39 @@ export class Sim {
     if (def.modifiers.length > 0) this.modifiers.add(`research:${id}`, def.modifiers);
     this.research.queue = this.research.queue.filter((q) => q !== id);
     if (this.research.active === id) {
-      this.research.active = this.research.queue.shift() ?? null;
-      this.research.delivered = {};
+      this.refundDelivered();
+      this.advanceResearch();
     }
     this.events.emit('research.completed', { node: id });
+  }
+
+  /**
+   * Called with the items delivered toward a node that was switched away from or cancelled, so a
+   * feature module can return them (the Game puts them back in the Core).
+   */
+  onResearchRefund(fn: (items: Record<string, number>) => void): void {
+    this.researchRefundHooks.push(fn);
+  }
+
+  /** Make the next queued (still researchable) node active, or none. */
+  advanceResearch(): void {
+    this.research.active = null;
+    this.research.delivered = {};
+    while (this.research.queue.length > 0) {
+      const next = this.research.queue.shift()!;
+      const def = this.registry.research.tryGet(next);
+      if (def && isResearchAvailable(def, this.research)) {
+        this.research.active = next;
+        this.events.emit('research.started', { node: next, playerId: '' });
+        return;
+      }
+    }
+  }
+
+  private refundDelivered(): void {
+    const items = this.research.delivered;
+    this.research.delivered = {};
+    if (Object.values(items).some((n) => n > 0)) for (const fn of this.researchRefundHooks) fn({ ...items });
   }
 
   discoverItem(item: string): void {
@@ -405,19 +450,31 @@ export class Sim {
       if (this.research.active === d.node || this.research.queue.includes(d.node)) return;
       if (d.position === 'front') this.research.queue.unshift(d.node);
       else this.research.queue.push(d.node);
-      if (this.research.active === null) this.research.active = this.research.queue.shift() ?? null;
       this.events.emit('research.queued', { node: d.node, playerId: cmd.playerId });
+      if (this.research.active === null) this.advanceResearch();
     });
     c.register('research.start', (d, cmd) => {
       const err = this.checkResearchable(d.node);
       if (err) return err;
-      if (!isResearchAvailable(this.registry.research.get(d.node), this.research)) return 'prerequisites not met';
       if (this.research.active === d.node) return;
-      if (this.research.active !== null) this.research.queue.unshift(this.research.active);
+      // The interrupted node goes back to the front of the queue; its deliveries are refunded.
+      if (this.research.active !== null) {
+        this.research.queue.unshift(this.research.active);
+        this.refundDelivered();
+      }
       this.research.queue = this.research.queue.filter((q) => q !== d.node);
       this.research.active = d.node;
       this.research.delivered = {};
       this.events.emit('research.started', { node: d.node, playerId: cmd.playerId });
+    });
+    c.register('research.dequeue', (d, cmd) => {
+      if (this.research.active === d.node) {
+        this.refundDelivered();
+        this.advanceResearch();
+      } else if (this.research.queue.includes(d.node)) {
+        this.research.queue = this.research.queue.filter((q) => q !== d.node);
+      } else return 'not queued';
+      this.events.emit('research.dequeued', { node: d.node, playerId: cmd.playerId });
     });
   }
 
@@ -425,7 +482,7 @@ export class Sim {
     const def = this.registry.research.tryGet(id);
     if (!def) return `unknown research '${id}'`;
     if (this.research.isUnlocked(id)) return 'already researched';
-    if (!isResearchRevealed(def, this.research)) return 'not visible';
+    if (!isResearchAvailable(def, this.research)) return 'not visible';
     return undefined;
   }
 }

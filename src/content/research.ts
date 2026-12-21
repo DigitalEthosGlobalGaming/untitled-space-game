@@ -1,5 +1,9 @@
 /**
  * Pure research-graph rules (visibility, availability). State lives in the sim.
+ *
+ * The tree is hidden by default: a node is visible once ALL of its prerequisites are unlocked (a
+ * node with no prerequisites is a root and always visible), plus any extra `revealedBy` gate. So
+ * every visible, not-yet-unlocked node can be researched right away.
  */
 import type { ContentRegistry } from './registry';
 import type { ResearchDef } from './types';
@@ -12,29 +16,23 @@ export interface ResearchView {
 /** Whether a node is visible in the (hidden-by-default) research graph. */
 export function isResearchRevealed(def: ResearchDef, view: ResearchView): boolean {
   if (view.isUnlocked(def.id)) return true;
-  for (const rule of def.revealedBy) {
-    switch (rule.kind) {
-      case 'start':
-        return true;
-      case 'prerequisiteUnlocked':
-        if (def.prerequisites.some((p) => view.isUnlocked(p))) return true;
-        break;
-      case 'nodeUnlocked':
-        if (view.isUnlocked(rule.node)) return true;
-        break;
-      case 'itemDiscovered':
-        if (view.isItemDiscovered(rule.item)) return true;
-        break;
-    }
-  }
-  return false;
+  if (!def.prerequisites.every((p) => view.isUnlocked(p))) return false;
+  if (def.revealedBy.length === 0) return true;
+  return def.revealedBy.some((rule) =>
+    rule.kind === 'nodeUnlocked' ? view.isUnlocked(rule.node) : view.isItemDiscovered(rule.item),
+  );
 }
 
-/** All prerequisites unlocked and not yet unlocked itself. */
+/** Visible and not yet unlocked: can be started or queued. */
 export function isResearchAvailable(def: ResearchDef, view: ResearchView): boolean {
-  return !view.isUnlocked(def.id) && def.prerequisites.every((p) => view.isUnlocked(p));
+  return !view.isUnlocked(def.id) && isResearchRevealed(def, view);
 }
 
 export function revealedResearch(registry: ContentRegistry, view: ResearchView): ResearchDef[] {
   return registry.research.all().filter((d) => isResearchRevealed(d, view));
+}
+
+/** Nodes that list `id` as a prerequisite (in definition order). */
+export function researchChildren(registry: ContentRegistry, id: string): ResearchDef[] {
+  return registry.research.all().filter((d) => d.prerequisites.includes(id));
 }

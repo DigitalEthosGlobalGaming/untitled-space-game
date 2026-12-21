@@ -1,45 +1,106 @@
 /**
- * Game: assembles the Sim with the salvage slice's features (station grid, physics, salvage,
- * Core inventory, tractor arrays, storyteller) and registers their systems, commands and save
- * sections. Pure sim code: never imports three.js. The renderer reads `game.*` state; all player
- * actions arrive as commands.
+ * Game: assembles the Sim with the station's features (grid, physics, salvage, inventories,
+ * logistics, construction, drones, power, storyteller) and registers their systems, commands
+ * and save sections. Pure sim code: never imports three.js. The renderer reads `game.*` state;
+ * all player actions arrive as commands.
  *
  * Tick order (SystemOrder bands):
  *   50  storyteller        — maybe spawn a derelict wreck
- *   290 salvage.pre        — sync emitters with tractor buildings, wreck assist, stream + beam forces
+ *   200 drones             — path results, movement, task work, charging demand, fabrication
+ *   290 salvage.pre        — sync emitters with tractor buildings (+ power), wreck assist, beams
  *   300 physics.step       — Rapier step (substeps), wall-hit collection
- *   350 salvage.post       — hull hits, explosions, captures -> Core inventory, despawns, ECS sync
+ *   350 salvage.post       — hull hits, explosions, captures (Core + collector zones) -> Core output (capped), ECS sync
+ *   500 construction       — drop stale deconstruction marks
+ *   600 power              — sync buildings, collector demand, balance networks
  *   700 station.atmosphere — rooms + gas
+ *   (then the ThinkScheduler: drones choose jobs, time-sliced)
  */
 import { loadBaseContent } from '../content';
+import type { SpawnableDef } from '../content/behaviours';
 import type { BuildingDef, ItemQty } from '../content/types';
+import { Construction, Site, type ConstructionState, type PlaceCheck } from '../sim/construction/construction';
+import { DroneSystem, type DronesState } from '../sim/drones/droneSystem';
 import { Building, Position } from '../sim/ecs/components';
-import { SystemOrder } from '../sim/ecs/system';
-import { exists, queryEntities, store } from '../sim/ecs/world';
-import { TileKind } from '../sim/grid/tileGrid';
-import { canAfford, giveInventory, Inventory, inventoryAdd, inventoryCount, inventorySpend } from '../sim/inventory/inventory';
+import { SystemOrder, type SimContext } from '../sim/ecs/system';
+import { exists, hasComponent, queryEntities, store } from '../sim/ecs/world';
+import { NO_BUILDING, TileKind } from '../sim/grid/tileGrid';
+import {
+  addCapped,
+  count,
+  getBox,
+  Inventory,
+  makeBox,
+  MAX_STORAGE_PRIORITY,
+  MIN_STORAGE_PRIORITY,
+  OUTPUT_PRIORITY,
+  setBox,
+  STORAGE_FILTER_NONE,
+  storageType,
+  total,
+  bump,
+  capOf,
+  type ItemBox,
+} from '../sim/inventory/inventory';
+import { Logistics, type LogisticsState } from '../sim/logistics/logistics';
+import { Pile } from '../sim/logistics/piles';
+import { PowerGrid, type PowerGridState } from '../sim/power/powerGrid';
+import { ResearchProgress } from '../sim/research/researchProgress';
 import { PhysicsWorld, STATE_STRIDE, type PhysicsState } from '../sim/physics/physicsWorld';
 import { initRapier } from '../sim/physics/rapier';
 import { salvageContentFromRegistry } from '../sim/salvage/content';
 import { SalvageSim, type SalvageSimState } from '../sim/salvage/salvageSim';
+import type { Hopper } from '../sim/salvage/hopper';
 import type { Emitter } from '../sim/salvage/tractorBeam';
-import type { CatchQuality, SalvageEvent } from '../sim/salvage/types';
+import { shapeRadius, type CatchQuality, type SalvageEvent } from '../sim/salvage/types';
 import { Station, isHullKind, type StationSnapshot } from '../sim/station/station';
 import { Storyteller, type StorytellerState } from '../sim/storyteller/storyteller';
 import { Sim } from '../sim/world';
-import { GAME_CONFIG, GAME_SALVAGE_TUNING, GAME_STREAM, type GameConfig, type GameOptions } from './config';
+import {
+  CONSTRUCTION_TUNING,
+  CORE_OUTPUT_CAPS,
+  DRONE_TUNING,
+  GAME_CONFIG,
+  GAME_SALVAGE_TUNING,
+  GAME_STREAM,
+  POWER_TUNING,
+  type GameConfig,
+  type GameOptions,
+} from './config';
 
 // ------------------------------------------------------------------ events & commands
 
 declare module '../core/events' {
   interface SimEventMap {
-    'salvage.captured': { eid: number; def: string; x: number; z: number; quality: CatchQuality; loot: ItemQty[] };
+    /**
+     * `loot` = what was kept (Core output or a collector's hold); `lost` = what overflowed the Core's
+     * caps. `catcher` = the building whose catch zone took it; `byCollector` = that was a collector.
+     */
+    'salvage.captured': {
+      eid: number;
+      def: string;
+      x: number;
+      z: number;
+      quality: CatchQuality;
+      loot: ItemQty[];
+      lost: ItemQty[];
+      catcher?: number;
+      byCollector?: boolean;
+    };
+    /** The Core beam grabbed far debris and is pulling it to a collector's catch zone (`collector` = its eid). */
+    'salvage.redirected': { eid: number; collector: number; playerId: string };
+    /** Items lost because the Core output was at its cap (x, z = the catch zone that took them). */
+    'inventory.overflow': { eid: number; x: number; z: number; lost: ItemQty[] };
     'salvage.exploded': { eid: number; def: string; x: number; z: number; radius: number; cause: 'overpull' | 'impact' };
     'salvage.beamBroken': { emitterId: number; eid: number; reason: 'range' | 'overload' | 'destroyed'; x: number; z: number };
     'salvage.hullHit': { tile: number; x: number; z: number; amount: number; source: 'impact' | 'explosion'; destroyed: boolean };
+    /**
+     * Debris struck station structure and broke up (no loot). x, z = the piece; radius = its size;
+     * cause 'hull' = a wall/door/airlock tile (a 'salvage.hullHit' for the damage fires first),
+     * 'building' = a platform tile holding a building (`building` = that building's eid, else -1).
+     */
+    'salvage.wrecked': { eid: number; def: string; x: number; z: number; radius: number; cause: 'hull' | 'building'; tile: number; building: number };
     'salvage.wreckSpawned': { eid: number };
     'inventory.changed': { eid: number; item: string; delta: number; total: number };
-    'building.placed': { eid: number; building: string; tx: number; ty: number };
   }
 }
 
@@ -47,20 +108,14 @@ declare module '../net/commands' {
   interface CommandPayloads {
     /** Change the Core beam's pull speed while holding a target. */
     'beam.pull': { gentle: boolean };
-    /** Build a tractor array on a vacuum tile near the hull (tile coords). */
-    'build.placeTractorArray': { x: number; y: number };
+    /** Set a storage crate's priority (0..10) and/or item filter (null = any, STORAGE_FILTER_NONE = nothing). */
+    'storage.configure': { entity: number; priority?: number; filter?: string | null };
+    /** Debug cheat (debug panel): fill a building's output and storage inventories to max. */
+    'debug.fillStorage': { entity: number };
   }
 }
 
-export const TRACTOR_ARRAY = 'tractor_array';
-
-export interface PlacementCheck {
-  /** Location is valid (ignoring cost). */
-  valid: boolean;
-  affordable: boolean;
-  reason?: string;
-  cost: readonly ItemQty[];
-}
+export const COLLECTOR = 'collector';
 
 interface SalvageSection {
   sim: SalvageSimState;
@@ -68,6 +123,24 @@ interface SalvageSection {
   coreEid: number;
   hopperId: number;
   coreGentle: boolean;
+  /** Collector eid -> tick until which it waits after losing power. */
+  collectorRetry: [number, number][];
+  /** Collector eid -> its catch-zone hopper id (absent in older saves: rebuilt on the next tick). */
+  collectorHoppers?: [number, number][];
+  /** Collector the Core beam is pulling its target to (-1: the Core). */
+  coreRedirect?: number;
+}
+
+/** A collector's beam reach and catch zone (read-only, for render). */
+export interface CollectorZone {
+  eid: number;
+  x: number;
+  z: number;
+  /** Beam lock range (tiles). */
+  range: number;
+  /** Catch-zone radius (tiles). */
+  catchRadius: number;
+  powered: boolean;
 }
 
 export class Game {
@@ -77,21 +150,45 @@ export class Game {
   readonly salvage: SalvageSim;
   readonly storyteller: Storyteller;
   readonly config: GameConfig;
+  readonly logistics: Logistics;
+  readonly construction: Construction;
+  readonly power: PowerGrid;
+  readonly drones: DroneSystem;
+  readonly research: ResearchProgress;
+  readonly coreCaps: Record<string, number>;
 
   coreEid = -1;
   hopperId = -1;
   /** Tractor building entity -> emitter id. */
   readonly emitterByEid = new Map<number, number>();
   coreGentle = false;
+  private readonly collectorRetry = new Map<number, number>();
+  /** Collector eid -> hopper id of its own catch zone. */
+  private readonly collectorHopper = new Map<number, number>();
+  /** Collector whose catch zone the Core beam is pulling its target to (-1: the Core's own ring). */
+  private coreRedirectEid = -1;
 
   private wallsGridVersion = -1;
+  private storageModVersion = -1;
   private wallsGrid: unknown = null;
+  /** Floor mask the physics floor colliders were last built from (null: rebuild everything). */
+  private floorMask: Uint8Array | null = null;
+  private floorGrid: unknown = null;
+  private floorGridVersion = -1;
 
   /** Requires Rapier to be initialised; prefer `Game.create`. */
   constructor(opts: GameOptions) {
     this.config = { ...GAME_CONFIG, ...opts.config };
+    this.coreCaps = { ...(opts.coreCaps ?? CORE_OUTPUT_CAPS) };
+    const droneTuning = { ...DRONE_TUNING, ...opts.drones, weights: { ...DRONE_TUNING.weights, ...opts.drones?.weights } };
     const { registry, behaviours } = loadBaseContent();
-    this.sim = new Sim({ seed: opts.seed, registry, behaviours, components: [Inventory], now: opts.now });
+    // Behaviour modules that need the game's subsystems (bound lazily: they run after construction).
+    behaviours.define('drone', () => DroneSystem.behaviour(() => this.drones), { replace: true });
+    behaviours.define('core', () => ({ id: 'core', attach: (ctx, eid) => this.attachCore(ctx, eid) }), { replace: true });
+    behaviours.define('storage', () => ({ id: 'storage', attach: (ctx, eid, def) => this.attachStorage(ctx, eid, def) }), {
+      replace: true,
+    });
+    this.sim = new Sim({ seed: opts.seed, registry, behaviours, components: [Inventory, Site, Pile], now: opts.now, think: opts.think });
     this.station = new Station(this.config.gridSize, this.config.gridSize);
     this.physics = new PhysicsWorld({ originX: this.station.originX, originZ: this.station.originZ });
     const content = salvageContentFromRegistry(registry);
@@ -106,7 +203,40 @@ export class Game {
       allocId: (defId) => sim.spawn('debris', defId, 0, 0),
     });
     this.salvage.field.onRemove = (id) => sim.despawn(id);
+    this.salvage.floorOverlap = (x, z, r) => this.station.overlapsFloor(x, z, r);
+    // Free debris that touches a platform tile holding a building breaks up against it.
+    this.salvage.structureContact = (x, z, r) => {
+      const g = this.station.grid;
+      return this.station.circleTile(x, z, r, (i) => g.kinds[i] === TileKind.Floor && g.buildingAt[i] !== NO_BUILDING);
+    };
     this.storyteller = new Storyteller(opts.storyteller);
+
+    this.logistics = new Logistics(sim, () => this.coreEid, { requestsPaused: (eid) => this.construction.isPaused(eid) });
+    this.research = new ResearchProgress(sim, () => this.coreEid);
+    this.power = new PowerGrid(sim, () => this.station.grid, { ...POWER_TUNING, ...opts.power });
+    this.construction = new Construction({
+      sim,
+      station: () => this.station,
+      coreEid: () => this.coreEid,
+      tuning: { ...CONSTRUCTION_TUNING, ...opts.construction },
+      cancelDeliveries: (site) => void this.logistics.cancelJobsTo(site),
+    });
+    this.drones = new DroneSystem({
+      sim,
+      station: () => this.station,
+      logistics: this.logistics,
+      construction: this.construction,
+      power: this.power,
+      coreEid: () => this.coreEid,
+      tuning: droneTuning,
+      coreRequests: () => this.research.remaining(),
+    });
+    sim.onResearchRefund((items) => this.returnToCore(items));
+    sim.onDespawn((eid) => {
+      this.logistics.onEntityRemoved(eid);
+      this.construction.onEntityRemoved(eid);
+      this.drones.onEntityRemoved(eid);
+    });
 
     this.registerSystems();
     this.registerCommands();
@@ -138,7 +268,6 @@ export class Game {
     const coreZ = this.station.originZ + mid + 1;
     this.coreEid = this.sim.spawn('building', 'core', coreX, coreZ);
     g.placeBuilding(this.coreEid, mid, mid, 2, 2, true);
-    giveInventory(this.sim.world, this.coreEid);
 
     this.station.rooms.update();
     const room = this.station.rooms.roomId[g.index(x0 + 1, x0 + 1)];
@@ -152,8 +281,24 @@ export class Game {
       addTargetRadius: true,
     });
     this.syncWalls();
+    this.syncFloors();
     this.reconcileEmitters();
+    this.power.sync();
+    // One starter drone (config); every other drone is ordered by the player (Core menu -> 'core.buildDrone').
+    for (let i = 0; i < this.drones.tuning.startingDrones; i++) this.drones.spawnDrone();
     this.seedDebris();
+  }
+
+  /** 'core' behaviour: the Core's capped output (catches) and its fabrication input. */
+  private attachCore(ctx: SimContext, eid: number): void {
+    setBox(ctx.world, eid, 'output', makeBox({ caps: this.coreCaps, priority: OUTPUT_PRIORITY }));
+    setBox(ctx.world, eid, 'input', makeBox({ caps: {}, priority: this.drones.tuning.droneOrderPriority }));
+  }
+
+  /** 'storage' behaviour: a single-type crate sized by the def's `storageCapacity` stat. */
+  private attachStorage(ctx: SimContext, eid: number, def: SpawnableDef): void {
+    const capacity = Math.max(1, Math.floor(ctx.modifiers.getStat(def.id, 'storageCapacity')));
+    setBox(ctx.world, eid, 'storage', makeBox({ capacity, filter: STORAGE_FILTER_NONE, priority: this.config.defaultStoragePriority }));
   }
 
   /** Scatter stream debris across the field so a new game starts mid-stream. */
@@ -195,26 +340,49 @@ export class Game {
     return id === undefined ? undefined : this.salvage.tractor.getEmitter(id);
   }
 
+  /** Units of an item in the Core's output. */
   itemCount(item: string): number {
-    return inventoryCount(this.sim.world, this.coreEid, item);
+    return count(getBox(this.sim.world, this.coreEid, 'output'), item);
+  }
+
+  /** Units the network can supply (Core, crates, piles), excluding reserved ones. */
+  stockCount(item: string): number {
+    return this.drones.stock(item);
   }
 
   buildingDef(id: string): BuildingDef {
     return this.sim.registry.buildings.get(id);
   }
 
-  placementCheck(tx: number, ty: number, building = TRACTOR_ARRAY): PlacementCheck {
-    const def = this.buildingDef(building);
-    const cost = def.buildCost;
-    const affordable = canAfford(this.sim.world, this.coreEid, cost);
-    const g = this.station.grid;
-    const fail = (reason: string): PlacementCheck => ({ valid: false, affordable, reason, cost });
-    if (!this.sim.isBuildingUnlocked(building)) return fail('locked');
-    if (!g.inBounds(tx, ty)) return fail('out of bounds');
-    if (!g.canPlaceBuilding(tx, ty, 1, 1, [TileKind.Vacuum])) return fail('occupied');
-    if (this.station.distanceToStructure(tx, ty, this.config.arrayMaxDistance) > this.config.arrayMaxDistance)
-      return fail('too far from the station');
-    return affordable ? { valid: true, affordable, cost } : { valid: true, affordable, reason: 'cannot afford', cost };
+  /** Can a blueprint go here (ignores cost: materials are delivered later). */
+  placementCheck(defId: string, tx: number, ty: number): PlaceCheck {
+    return this.construction.canPlace(defId, tx, ty);
+  }
+
+  /** Every collector's beam range and catch zone, by eid. */
+  collectorZones(): CollectorZone[] {
+    const out: CollectorZone[] = [];
+    const hoppers = this.salvage.hoppers;
+    const tractor = this.salvage.tractor;
+    for (const [eid, hid] of this.collectorHopper) {
+      const h = hoppers.getHopper(hid);
+      const emId = this.emitterByEid.get(eid);
+      const em = emId === undefined ? undefined : tractor.getEmitter(emId);
+      if (!h || !em) continue;
+      out.push({ eid, x: h.x, z: h.z, range: em.range, catchRadius: h.radius, powered: !h.disabled });
+    }
+    return out.sort((a, b) => a.eid - b.eid);
+  }
+
+  /** Collector the Core beam is pulling its current target to, or -1 (the Core). */
+  get coreRedirect(): number {
+    return this.coreRedirectEid;
+  }
+
+  /** Power state of a collector this tick (the Core's own beam is always powered). */
+  collectorPowered(eid: number): boolean {
+    if (eid === this.coreEid) return true;
+    return this.power.isPowered(eid) && (this.collectorRetry.get(eid) ?? -1) <= this.sim.tick;
   }
 
   // ------------------------------------------------------------------ systems
@@ -234,6 +402,26 @@ export class Game {
         ctx.events.emit('salvage.wreckSpawned', { eid });
       },
     });
+    sim.systems.add({ id: 'drones', order: SystemOrder.movement, update: (ctx) => this.drones.update(ctx) });
+    sim.systems.add({ id: 'construction', order: SystemOrder.production, update: (ctx) => this.construction.update(ctx) });
+    sim.systems.add({
+      id: 'power',
+      order: SystemOrder.power,
+      update: (ctx) => {
+        this.power.sync();
+        // Collectors: a standby draw (powerUse) always, plus beamPower while the beam holds a piece.
+        const tractor = this.salvage.tractor;
+        const mods = this.sim.modifiers;
+        for (const [eid, emId] of this.emitterByEid) {
+          if (eid === this.coreEid) continue;
+          const def = this.sim.defOf(eid);
+          if (!def) continue;
+          const pulling = (tractor.getEmitter(emId)?.targets.length ?? 0) > 0;
+          this.power.setDemand(eid, mods.getStat(def.id, 'powerUse') + (pulling ? mods.getStat(def.id, 'beamPower') : 0));
+        }
+        this.power.tick(ctx.dt);
+      },
+    });
     sim.systems.add({
       id: 'salvage.pre',
       order: SystemOrder.physics - 10,
@@ -251,10 +439,48 @@ export class Game {
         this.salvage.postStep();
         for (const e of this.salvage.drainEvents()) this.handleSalvageEvent(e);
         this.syncWalls();
+        this.syncFloors();
         this.syncDebrisPositions();
       },
     });
     sim.systems.add({ id: 'station.atmosphere', order: SystemOrder.atmosphere, update: (ctx) => this.station.step(ctx.dt) });
+    sim.systems.add({
+      id: 'research',
+      order: SystemOrder.research,
+      update: () => {
+        this.syncStorageCapacity();
+        this.research.update();
+      },
+    });
+  }
+
+  /** Crate capacities follow research modifiers (existing crates too). Contents are never lost. */
+  private syncStorageCapacity(): void {
+    const mods = this.sim.modifiers;
+    if (mods.version === this.storageModVersion) return;
+    this.storageModVersion = mods.version;
+    const w = this.sim.world;
+    const b = store(w, Building);
+    for (const eid of queryEntities(w, [Building, Inventory])) {
+      const box = getBox(w, eid, 'storage');
+      if (!box) continue;
+      const def = this.sim.registry.buildings.at(b.def[eid]!);
+      if (!def.behaviours.includes('storage')) continue;
+      box.capacity = Math.max(1, Math.floor(mods.getStat(def.id, 'storageCapacity')));
+    }
+  }
+
+  /** Put items back into the Core's output (capped); what doesn't fit is dropped beside it. */
+  private returnToCore(items: Record<string, number>): void {
+    const out = getBox(this.sim.world, this.coreEid, 'output');
+    const spill: ItemQty[] = [];
+    for (const item of Object.keys(items).sort()) {
+      const qty = items[item]!;
+      const kept = out ? addCapped(out, item, qty) : 0;
+      if (qty - kept > 0) spill.push({ item, qty: qty - kept });
+    }
+    const fp = this.station.grid.getBuilding(this.coreEid);
+    if (spill.length > 0 && fp) this.construction.dropNear(this.station.grid.index(fp.x, fp.y), spill);
   }
 
   private handleSalvageEvent(e: SalvageEvent): void {
@@ -262,14 +488,29 @@ export class Game {
     const ev = sim.events;
     switch (e.type) {
       case 'captured': {
+        // A collector's catch goes into its own hold; the Core's into its output.
+        const zone = this.salvage.hoppers.getHopper(e.hopperId);
+        const catcher = this.catcherOf(e.hopperId);
+        const out = getBox(sim.world, catcher, 'output') ?? getBox(sim.world, this.coreEid, 'output');
+        const holder = getBox(sim.world, catcher, 'output') ? catcher : this.coreEid;
+        const loot: ItemQty[] = [];
+        const lost: ItemQty[] = [];
         for (const l of e.loot) {
           if (!l.item || l.qty <= 0) continue;
-          inventoryAdd(sim.world, this.coreEid, l.item, l.qty);
           sim.discoverItem(l.item);
-          ev.emit('inventory.changed', { eid: this.coreEid, item: l.item, delta: l.qty, total: this.itemCount(l.item) });
+          // A collector hold that has room takes the whole catch, even past its capacity (then it is
+          // full and stops); the Core's output keeps its per-item caps.
+          const kept = !out ? 0 : holder !== this.coreEid ? (bump(out.items, l.item, l.qty), l.qty) : addCapped(out, l.item, l.qty);
+          if (kept > 0) {
+            loot.push({ item: l.item, qty: kept });
+            ev.emit('inventory.changed', { eid: holder, item: l.item, delta: kept, total: this.itemCount(l.item) });
+          }
+          if (l.qty - kept > 0) lost.push({ item: l.item, qty: l.qty - kept });
         }
-        const loot = e.loot.filter((l) => l.item && l.qty > 0).map((l) => ({ item: l.item, qty: l.qty }));
-        ev.emit('salvage.captured', { eid: e.entityId, def: e.defId, x: e.x, z: e.z, quality: e.quality, loot });
+        ev.emit('salvage.captured', { eid: e.entityId, def: e.defId, x: e.x, z: e.z, quality: e.quality, loot, lost, catcher, byCollector: catcher !== this.coreEid });
+        if (lost.length > 0) {
+          ev.emit('inventory.overflow', { eid: holder, x: zone?.x ?? this.coreX, z: zone?.z ?? this.coreZ, lost });
+        }
         break;
       }
       case 'exploded':
@@ -302,9 +543,21 @@ export class Game {
         });
         break;
       }
+      case 'wrecked': {
+        const g = this.station.grid;
+        const building = e.tile >= 0 && e.tile < g.size ? g.buildingAt[e.tile]! : NO_BUILDING;
+        ev.emit('salvage.wrecked', { eid: e.entityId, def: e.defId, x: e.x, z: e.z, radius: e.radius, cause: e.cause, tile: e.tile, building });
+        break;
+      }
       case 'despawned':
         break;
     }
+  }
+
+  /** Building whose catch zone is this hopper (the Core, or a collector). */
+  private catcherOf(hopperId: number): number {
+    for (const [eid, hid] of this.collectorHopper) if (hid === hopperId) return eid;
+    return this.coreEid;
   }
 
   /** Push hull colliders to physics when the structure changed. */
@@ -314,6 +567,59 @@ export class Game {
     this.physics.setWalls(this.station.wallRects());
     this.wallsGrid = g;
     this.wallsGridVersion = g.structureVersion;
+  }
+
+  /**
+   * Keep the platform colliders in step with the grid: free-drifting debris bounces off / slides
+   * around the station instead of passing over it. Rebuilt per chunk (merged rects) only where
+   * floor tiles changed. Debris a new tile lands on passes over it until clear.
+   */
+  private syncFloors(): void {
+    const g = this.station.grid;
+    if (this.floorGrid === g && this.floorGridVersion === g.structureVersion) return;
+    const C = Math.max(1, Math.floor(this.config.floorChunkSize));
+    const cw = Math.ceil(g.width / C);
+    let mask = this.floorMask;
+    if (!mask || this.floorGrid !== g || mask.length !== g.size) {
+      this.physics.clearFloors();
+      mask = new Uint8Array(g.size);
+    }
+    const dirty = new Set<number>();
+    const added: number[] = [];
+    for (let i = 0; i < g.size; i++) {
+      const f = g.kinds[i] === TileKind.Floor ? 1 : 0;
+      if (mask[i] === f) continue;
+      mask[i] = f;
+      if (f) added.push(i);
+      dirty.add(Math.floor(g.yOf(i) / C) * cw + Math.floor(g.xOf(i) / C));
+    }
+    for (const key of [...dirty].sort((a, b) => a - b)) {
+      const x0 = (key % cw) * C;
+      const y0 = Math.floor(key / cw) * C;
+      this.physics.setFloorChunk(key, this.station.floorRects(x0, y0, x0 + C - 1, y0 + C - 1));
+    }
+    if (added.length > 0) {
+      const fresh = new Set(added);
+      const s = this.physics.state;
+      for (const d of this.salvage.field.list) {
+        if (d.ghost) continue;
+        const o = this.physics.slotOf(d.id) * STATE_STRIDE;
+        if (this.station.circleOverlapsTiles(s[o]!, s[o + 1]!, shapeRadius(d.def.shape), (i) => fresh.has(i))) this.salvage.setGhost(d, true);
+      }
+    }
+    this.floorMask = mask;
+    this.floorGrid = g;
+    this.floorGridVersion = g.structureVersion;
+  }
+
+  /** Floor mask matching the current grid (after a load: the snapshot's colliders match it). */
+  private markFloorsSynced(): void {
+    const g = this.station.grid;
+    const mask = new Uint8Array(g.size);
+    for (let i = 0; i < g.size; i++) mask[i] = g.kinds[i] === TileKind.Floor ? 1 : 0;
+    this.floorMask = mask;
+    this.floorGrid = g;
+    this.floorGridVersion = g.structureVersion;
   }
 
   private syncDebrisPositions(): void {
@@ -342,36 +648,158 @@ export class Game {
       const range = mods.getStat(def.id, 'beamRange');
       const maxForce = mods.getStat(def.id, 'beamStrength');
       const maxPullSpeed = mods.getStat(def.id, 'beamSpeed');
-      const capacity = Math.max(1, Math.round(mods.getStat(def.id, 'beamCapacity')));
+      const isCore = eid === this.coreEid;
+      // A collector pulls one piece at a time, whatever modifiers do to beamCapacity.
+      const statCap = Math.max(1, Math.round(mods.getStat(def.id, 'beamCapacity')));
+      const capacity = isCore ? statCap : Math.min(statCap, this.config.collectorMaxTargets);
       const auto = mods.getStat(def.id, 'beamAuto') > 0;
+      const powered = this.collectorPowered(eid);
+      const x = pos.x[eid]!;
+      const z = pos.y[eid]!;
+      // The Core pulls to a ring just outside its hull (or a collector's zone: applyCoreRedirect);
+      // a collector pulls into its own catch zone.
+      // A collector keeps its catches in a small hold; once full it stops pulling and catching.
+      const full = !isCore && this.collectorFull(eid);
+      if (!isCore) this.syncCollectorZone(eid, x, z, powered && !full);
+      const hopperX = isCore ? this.coreX : x;
+      const hopperZ = isCore ? this.coreZ : z;
+      const hopperStandoff = isCore ? this.config.coreStandoff : 0;
       let em = this.emitterByEid.has(eid) ? tractor.getEmitter(this.emitterByEid.get(eid)!) : undefined;
+      // Lost power while pulling: let go and wait a moment before retrying.
+      if (em && !powered && em.targets.length > 0) {
+        tractor.releaseAll(em.id);
+        this.collectorRetry.set(eid, this.sim.tick + this.config.collectorRetryTicks);
+      }
+      if (em && full && em.targets.length > 0) tractor.releaseAll(em.id);
       if (!em) {
         const id = tractor.addEmitter({
-          x: pos.x[eid]!,
-          z: pos.y[eid]!,
+          x,
+          z,
           range,
           maxForce,
           maxPullSpeed,
           capacity,
           mode: auto ? 'auto' : 'manual',
-          hopperX: this.coreX,
-          hopperZ: this.coreZ,
-          hopperStandoff: this.config.coreStandoff,
+          hopperX,
+          hopperZ,
+          hopperStandoff,
         });
         this.emitterByEid.set(eid, id);
         em = tractor.getEmitter(id)!;
       }
       em.range = range;
+      if (!isCore) {
+        em.hopperX = hopperX;
+        em.hopperZ = hopperZ;
+        em.hopperStandoff = hopperStandoff;
+      }
       em.maxForce = maxForce;
       em.maxPullSpeed = maxPullSpeed;
-      em.capacity = capacity;
+      // While the Core beam is bringing a piece to this collector, it pulls nothing of its own.
+      const busy = !isCore && this.coreRedirectEid === eid;
+      em.capacity = powered && !full && !busy ? capacity : 0;
+      // Never hold more than allowed (an older save, or a redirect landing on a busy collector):
+      // let go of the newest extras.
+      if (!isCore) {
+        const keep = busy ? 0 : capacity;
+        while (em.targets.length > keep) tractor.release(em.id, em.targets[em.targets.length - 1]!);
+      }
       em.pullSpeed = eid === this.coreEid && this.coreGentle ? maxPullSpeed * this.config.gentlePullFactor : maxPullSpeed;
     }
     for (const [eid, id] of this.emitterByEid) {
       if (seen.has(eid) && exists(w, eid)) continue;
       tractor.removeEmitter(id);
       this.emitterByEid.delete(eid);
+      this.collectorRetry.delete(eid);
+      const hid = this.collectorHopper.get(eid);
+      if (hid !== undefined) this.salvage.hoppers.removeHopper(hid);
+      this.collectorHopper.delete(eid);
     }
+    for (const [eid, until] of this.collectorRetry) if (until <= this.sim.tick) this.collectorRetry.delete(eid);
+    this.applyCoreRedirect();
+  }
+
+  /**
+   * Point the Core beam at its pull destination: a collector's catch zone while redirected (until
+   * the target is gone or that zone is unpowered / removed), else the ring outside the Core hull.
+   */
+  private applyCoreRedirect(): void {
+    const em = this.coreEmitter();
+    if (!em) return;
+    let zone = this.coreRedirectEid >= 0 ? this.collectorZone(this.coreRedirectEid) : undefined;
+    if (this.coreRedirectEid >= 0 && (em.targets.length === 0 || !zone || zone.disabled)) {
+      this.coreRedirectEid = -1;
+      zone = undefined;
+    }
+    em.hopperX = zone ? zone.x : this.coreX;
+    em.hopperZ = zone ? zone.z : this.coreZ;
+    em.hopperStandoff = zone ? 0 : this.config.coreStandoff;
+  }
+
+  /** A collector's hold (created on first use, so older saves get one); full = no room for more. */
+  collectorHold(eid: number): ItemBox {
+    let box = getBox(this.sim.world, eid, 'output');
+    if (!box) {
+      box = makeBox({ capacity: this.config.collectorStorage, priority: OUTPUT_PRIORITY });
+      setBox(this.sim.world, eid, 'output', box);
+    }
+    box.capacity = this.config.collectorStorage;
+    return box;
+  }
+
+  private collectorFull(eid: number): boolean {
+    const box = this.collectorHold(eid);
+    return total(box.items) >= (box.capacity ?? 0);
+  }
+
+  private collectorZone(eid: number): Hopper | undefined {
+    const hid = this.collectorHopper.get(eid);
+    return hid === undefined ? undefined : this.salvage.hoppers.getHopper(hid);
+  }
+
+  /** Create or update a collector's catch zone; an unpowered collector catches nothing. */
+  private syncCollectorZone(eid: number, x: number, z: number, powered: boolean): void {
+    const hoppers = this.salvage.hoppers;
+    const id = this.collectorHopper.get(eid);
+    let h = id === undefined ? undefined : hoppers.getHopper(id);
+    if (!h) {
+      const hid = hoppers.addHopper({ x, z, radius: this.config.collectorCatchRadius, instant: true });
+      this.collectorHopper.set(eid, hid);
+      h = hoppers.getHopper(hid)!;
+    }
+    h.x = x;
+    h.z = z;
+    h.radius = this.config.collectorCatchRadius;
+    h.instant = true;
+    h.disabled = !powered;
+  }
+
+  /**
+   * Where a player grab on this debris should be pulled: the nearest powered, non-full collector's
+   * catch zone, if that zone is nearer the piece than the Core and inside the Core beam's reach (so
+   * the beam holds all the way). Undefined: pull it to the Core as usual.
+   */
+  private redirectCollector(debris: number, core: Emitter): number | undefined {
+    const x = this.physics.x(debris);
+    const z = this.physics.z(debris);
+    let best: number | undefined;
+    let bestD2 = Infinity;
+    for (const [eid, hid] of this.collectorHopper) {
+      const h = this.salvage.hoppers.getHopper(hid);
+      if (!h || h.disabled || !this.collectorPowered(eid)) continue;
+      // One piece per collector at a time: skip one already pulling its own.
+      const own = this.emitterByEid.get(eid);
+      if (own !== undefined && (this.salvage.tractor.getEmitter(own)?.targets.length ?? 0) > 0) continue;
+      const d2 = (x - h.x) ** 2 + (z - h.z) ** 2;
+      if ((h.x - core.x) ** 2 + (h.z - core.z) ** 2 > core.range * core.range) continue;
+      if (d2 < bestD2 || (d2 === bestD2 && best !== undefined && eid < best)) {
+        bestD2 = d2;
+        best = eid;
+      }
+    }
+    if (best === undefined) return undefined;
+    const coreD2 = (x - this.coreX) ** 2 + (z - this.coreZ) ** 2;
+    return bestD2 < coreD2 ? best : undefined;
   }
 
   /** Auto arrays in range drop routine work to help a manual beam hold a wreck. */
@@ -410,7 +838,16 @@ export class Game {
         this.sim.beams[cmd.playerId] = { target: { ...d.target }, entity: d.entity };
         if (em.targets.includes(d.entity)) return;
         tractor.releaseAll(em.id);
-        if (!tractor.lock(em.id, d.entity)) return 'out of range';
+        // Far out in the stream: pull it to the nearest collector's catch zone instead of the Core.
+        const col = this.redirectCollector(d.entity, em) ?? -1;
+        if (!tractor.lock(em.id, d.entity)) {
+          this.coreRedirectEid = -1;
+          this.applyCoreRedirect();
+          return 'out of range';
+        }
+        this.coreRedirectEid = col;
+        this.applyCoreRedirect();
+        if (col >= 0) this.sim.events.emit('salvage.redirected', { eid: d.entity, collector: col, playerId: cmd.playerId });
       },
       { replace: true },
     );
@@ -419,23 +856,67 @@ export class Game {
       (_d, cmd) => {
         const em = this.coreEmitter();
         if (em) tractor.releaseAll(em.id);
+        this.coreRedirectEid = -1;
+        this.applyCoreRedirect();
         delete this.sim.beams[cmd.playerId];
       },
       { replace: true },
     );
     c.register('beam.pull', (d) => this.setGentle(d.gentle));
-    c.register('build.placeTractorArray', (d) => {
-      const check = this.placementCheck(d.x, d.y);
-      if (!check.valid) return check.reason ?? 'invalid';
-      if (!inventorySpend(this.sim.world, this.coreEid, check.cost)) return 'cannot afford';
-      for (const k of check.cost) {
-        this.sim.events.emit('inventory.changed', { eid: this.coreEid, item: k.item, delta: -k.qty, total: this.itemCount(k.item) });
+    c.register('storage.configure', (d) => {
+      const box = getBox(this.sim.world, d.entity, 'storage');
+      if (!box || !hasComponent(this.sim.world, d.entity, Building)) return 'not a storage crate';
+      if (d.priority !== undefined) {
+        box.priority = Math.max(MIN_STORAGE_PRIORITY, Math.min(MAX_STORAGE_PRIORITY, Math.round(d.priority)));
       }
-      const eid = this.sim.spawn('building', TRACTOR_ARRAY, this.station.tileCenterX(d.x), this.station.tileCenterZ(d.y));
-      this.station.grid.placeBuilding(eid, d.x, d.y, 1, 1, true, [TileKind.Vacuum]);
-      this.reconcileEmitters();
-      this.sim.events.emit('building.placed', { eid, building: TRACTOR_ARRAY, tx: d.x, ty: d.y });
+      if (d.filter !== undefined) {
+        if (d.filter !== null && d.filter !== STORAGE_FILTER_NONE && !this.sim.registry.items.has(d.filter))
+          return `unknown item '${d.filter}'`;
+        box.filter = d.filter;
+      }
     });
+    c.register('debug.fillStorage', (d) => (this.fillStorage(d.entity) > 0 ? undefined : 'nothing to fill'));
+    this.construction.registerCommands(c);
+    this.drones.registerCommands();
+  }
+
+  /**
+   * Debug: fill a building's storage (its filter item, else what it holds, else
+   * `config.debugFillItem`) to capacity, and its output to every finite cap: items it is capped
+   * for, holds, or makes (recipes). Returns the units added.
+   */
+  fillStorage(eid: number): number {
+    const w = this.sim.world;
+    if (!exists(w, eid) || !hasComponent(w, eid, Building)) return 0;
+    let added = 0;
+    const storage = getBox(w, eid, 'storage');
+    if (storage) {
+      const item = storageType(storage) ?? this.config.debugFillItem;
+      if (this.sim.registry.items.has(item)) {
+        const room = Math.max(0, (storage.capacity ?? 0) - total(storage.items) - total(storage.in));
+        if (room > 0) {
+          bump(storage.items, item, room);
+          added += room;
+          this.sim.discoverItem(item);
+        }
+      }
+    }
+    const output = getBox(w, eid, 'output');
+    if (output) {
+      const def = this.sim.registry.buildings.at(store(w, Building).def[eid]!);
+      const ids = new Set<string>(Object.keys(output.caps ?? {}).filter((k) => k !== '*'));
+      for (const k of Object.keys(output.items)) ids.add(k);
+      for (const r of this.sim.registry.recipesFor(def.id)) for (const o of r.outputs) ids.add(o.item);
+      for (const item of [...ids].sort()) {
+        if (!this.sim.registry.items.has(item) || !Number.isFinite(capOf(output, item))) continue;
+        const n = addCapped(output, item, capOf(output, item));
+        if (n > 0) {
+          added += n;
+          this.sim.discoverItem(item);
+        }
+      }
+    }
+    return added;
   }
 
   private setGentle(gentle: boolean): void {
@@ -456,12 +937,17 @@ export class Game {
         // Physics walls come from the physics snapshot; mark them in sync with the new grid.
         this.wallsGrid = this.station.grid;
         this.wallsGridVersion = this.station.grid.structureVersion;
+        this.markFloorsSynced();
       },
     });
     sim.registerSection<PhysicsState>({
       id: 'physics',
       save: () => this.physics.exportState(),
-      load: (d) => this.physics.importState(d),
+      load: (d) => {
+        this.physics.importState(d);
+        // Saves from before platform colliders: build them on the next sync.
+        if (!d.floors) this.floorMask = this.floorGrid = null;
+      },
     });
     sim.registerSection<SalvageSection>({
       id: 'salvage',
@@ -471,6 +957,9 @@ export class Game {
         coreEid: this.coreEid,
         hopperId: this.hopperId,
         coreGentle: this.coreGentle,
+        collectorRetry: [...this.collectorRetry].sort((a, b) => a[0] - b[0]),
+        collectorHoppers: [...this.collectorHopper],
+        coreRedirect: this.coreRedirectEid,
       }),
       load: (d) => {
         this.salvage.setState(d.sim);
@@ -479,7 +968,32 @@ export class Game {
         this.coreEid = d.coreEid;
         this.hopperId = d.hopperId;
         this.coreGentle = d.coreGentle;
+        this.collectorRetry.clear();
+        for (const [eid, t] of d.collectorRetry) this.collectorRetry.set(eid, t);
+        this.collectorHopper.clear();
+        for (const [eid, hid] of d.collectorHoppers ?? []) this.collectorHopper.set(eid, hid);
+        this.coreRedirectEid = d.coreRedirect ?? -1;
       },
+    });
+    sim.registerSection<LogisticsState>({
+      id: 'logistics',
+      save: () => this.logistics.getState(),
+      load: (d) => this.logistics.setState(d),
+    });
+    sim.registerSection<ConstructionState>({
+      id: 'construction',
+      save: () => this.construction.getState(),
+      load: (d) => this.construction.setState(d),
+    });
+    sim.registerSection<PowerGridState>({
+      id: 'power',
+      save: () => this.power.getState(),
+      load: (d) => this.power.setState(d),
+    });
+    sim.registerSection<DronesState>({
+      id: 'drones',
+      save: () => this.drones.getState(),
+      load: (d) => this.drones.setState(d),
     });
     sim.registerSection<StorytellerState>({
       id: 'storyteller',

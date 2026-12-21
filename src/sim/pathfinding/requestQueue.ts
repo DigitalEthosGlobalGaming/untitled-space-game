@@ -30,6 +30,12 @@ export interface PathRequestQueueOptions {
   budgetMs?: number;
   /** Clock for the budget (e.g. `() => performance.now()`). Injected to stay deterministic in tests. */
   now?: () => number;
+  /**
+   * Use the pathfinder's path cache (default true). A cached path stays valid after unrelated
+   * grid edits but may differ from what a fresh search would return now, so sims that must
+   * replay identically after a save/load (where the cache starts empty) pass false.
+   */
+  cached?: boolean;
 }
 
 export class PathRequestQueue {
@@ -37,13 +43,15 @@ export class PathRequestQueue {
   maxPerTick: number;
   budgetMs: number | undefined;
   private readonly now: (() => number) | undefined;
-  private readonly pending = new Map<number, PathRequest>();
+  private readonly cached: boolean;
+  private pending = new Map<number, PathRequest>();
 
   constructor(pathfinder: Pathfinder, opts: PathRequestQueueOptions = {}) {
     this.pathfinder = pathfinder;
     this.maxPerTick = opts.maxPerTick ?? 32;
     this.budgetMs = opts.budgetMs;
     this.now = opts.now;
+    this.cached = opts.cached ?? true;
   }
 
   request(req: PathRequest): void {
@@ -75,9 +83,20 @@ export class PathRequestQueue {
         start: req.start,
         goal: req.goal,
         flags,
-        path: this.pathfinder.findPath(req.start, req.goal, flags),
+        path: this.cached
+          ? this.pathfinder.findPath(req.start, req.goal, flags)
+          : this.pathfinder.findPathUncached(req.start, req.goal, flags),
       });
     }
     return out;
+  }
+
+  /** Pending requests in queue order (JSON-safe; for saves). */
+  getState(): PathRequest[] {
+    return [...this.pending.values()].map((r) => ({ ...r }));
+  }
+
+  setState(reqs: readonly PathRequest[]): void {
+    this.pending = new Map(reqs.map((r) => [r.requesterId, { ...r }]));
   }
 }

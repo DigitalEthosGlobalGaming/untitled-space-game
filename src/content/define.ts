@@ -62,7 +62,7 @@ export function defineResearch(
     prerequisites: [],
     unlocks: {},
     modifiers: [],
-    revealedBy: [{ kind: 'prerequisiteUnlocked' }],
+    revealedBy: [],
     ...d,
   };
 }
