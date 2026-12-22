@@ -122,7 +122,7 @@ export const BUILDINGS = [
   }),
   defineBuilding({
     id: 'recycler',
-    group: 'Storage',
+    group: 'Salvage',
     model: 'kenney/space-kit/models/machine_barrel.glb',
     name: 'Recycler',
     description: 'Breaks down one chosen item type. Drones bring it from anywhere on the station; some of it comes back as scrap.',

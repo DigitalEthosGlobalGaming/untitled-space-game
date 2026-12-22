@@ -22,7 +22,8 @@ export const ROBOTS = [
     startsUnlocked: true,
     tags: ['drone'],
     behaviours: ['drone'],
-    // reach: build/repair/deconstruct/pickup range in tiles (Chebyshev, so diagonals count).
+    // reach: build/repair/deconstruct range in tiles (Chebyshev, so diagonals count). Hauling and
+    // charging always need contact (CONTACT_REACH in sim/drones).
     // buildSpeed: build seconds per second. repairRate: integrity per second.
     // Drains are energy per second: idle (standing or queued, not charging), moving,
     // building/deconstructing, repairing. Idle drain is high enough that an idle drone heads back

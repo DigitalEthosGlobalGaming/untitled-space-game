@@ -37,7 +37,7 @@ import { codeFromHash, showCode } from './net/joinCode';
 import { joinLobby } from './net/joinLobby';
 import { hostPeer, joinPeer } from './net/webrtc';
 import { GameSession } from './session';
-import { guestIdentity, saveGuestCopy, startFromSlot, startNew, startStress, stressFromUrl, type StartedGame } from './startGame';
+import { guestIdentity, saveGuestCopy, startFromSlot, startNew, startScene, startStress, stressFromUrl, type StartedGame } from './startGame';
 
 /** A game to play, and with whom: alone, open to others (with a password, or ''), or as a guest of the host behind `client`. */
 type Start = StartedGame & { host?: { password: string }; client?: ClientSession };
@@ -102,6 +102,7 @@ class App {
       return this.play(() => (saved ? startFromSlot(this.saves, STRESS_SLOT) : startStress(stress === 'saved' ? STRESS_DEFAULT_SIZE : stress)));
     }
     if (intent?.kind === 'new') return this.play(() => startNew(this.saves));
+    if (intent?.kind === 'scene') return this.play(() => startScene(intent.id));
     if (intent?.kind === 'load') return this.play(() => startFromSlot(this.saves, intent.slot));
     await this.openMain(intent?.notice);
     if (invited !== null) this.openJoin(invited);
@@ -141,7 +142,7 @@ class App {
     if (loading) this.container.append(loading);
     this.main?.shell.busy('Loading');
     try {
-      const { game, who, report, host, client } = await make();
+      const { game, who, report, host, client, scene } = await make();
       guest = client;
       const session = await GameSession.create({
         container: this.container,
@@ -149,12 +150,12 @@ class App {
         who: { ...who },
         settings: this.settings,
         levels: this.levels,
-        saves: client ? null : this.keptSaves,
+        saves: client || scene !== undefined ? null : this.keptSaves,
         playerId: client?.playerId,
       });
       this.session = session;
       this.main?.close();
-      this.attachPauseMenu(session);
+      this.attachPauseMenu(session, scene);
       if (client) this.playAsGuest(session, client);
       else if (host) this.hostFromMenu(session, host.password);
       session.start();
@@ -388,7 +389,7 @@ class App {
 
   // ------------------------------------------------------------------ pause menu
 
-  private attachPauseMenu(session: GameSession): void {
+  private attachPauseMenu(session: GameSession, scene?: string): void {
     const shell = new MenuShell(this.container, 'pause');
     const { saves } = this;
     let leaving = false;
@@ -458,7 +459,7 @@ class App {
           pauses: others === 0,
           resume: close,
           guest,
-          save: this.noSaves === null ? () => shell.push(savesScreen('save', { ...host(), save, name: session.who.name, onlyNew: guest })) : null,
+          save: this.noSaves === null && scene === undefined ? () => shell.push(savesScreen('save', { ...host(), save, name: session.who.name, onlyNew: guest })) : null,
           players: () => shell.push(this.playersMenu(session, shell)),
           playersDetail: others > 0 ? `${others + 1} playing` : lobby?.step === 'open' ? `Code ${showCode(lobby.code)}` : 'Invite others',
           load: () => shell.push(savesScreen('load', host())),
@@ -477,11 +478,16 @@ class App {
       coop?.net.close();
     });
     session.onSaveProblem = (problem) => this.toast(problem ?? 'Autosave works again');
+    // A co-op guest has the host's game to stay in.
+    session.onScene = (id) => {
+      if (!this.coop) void leave({ kind: 'scene', id });
+    };
     session.onWipe = () => {
       // Not with others in the game; a guest has nothing here to wipe.
       if (leaving || this.coop) return;
       leaving = true;
       session.stopSaving();
+      if (scene !== undefined) return reloadInto({ kind: 'scene', id: scene });
       const stress = session.slot === STRESS_SLOT;
       void saves
         .delete(session.slot)

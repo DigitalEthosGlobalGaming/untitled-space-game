@@ -3,7 +3,7 @@
  * teardown that can't leak WebGL, audio or listeners from any part of the game); the next step is
  * carried across in sessionStorage and used once.
  */
-export type Intent = { kind: 'menu'; notice?: string } | { kind: 'new' } | { kind: 'load'; slot: string };
+export type Intent = { kind: 'menu'; notice?: string } | { kind: 'new' } | { kind: 'load'; slot: string } | { kind: 'scene'; id: string };
 
 const KEY = 'jev.intent';
 
@@ -13,6 +13,7 @@ export function parseIntent(raw: string | null): Intent | null {
     const v = JSON.parse(raw) as Record<string, unknown> | null;
     if (v?.kind === 'new') return { kind: 'new' };
     if (v?.kind === 'load' && typeof v.slot === 'string') return { kind: 'load', slot: v.slot };
+    if (v?.kind === 'scene' && typeof v.id === 'string') return { kind: 'scene', id: v.id };
     if (v?.kind === 'menu') return typeof v.notice === 'string' ? { kind: 'menu', notice: v.notice } : { kind: 'menu' };
   } catch {
     // Not ours.

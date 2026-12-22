@@ -699,17 +699,35 @@ export class Production {
       const perMin = Math.min(1, Math.max(0, stat('fireChancePerMin')));
       const p = 1 - pow(1 - perMin, ctx.dt / 60);
       if (p > 0 && ctx.rng.chance(p)) {
-        const seconds = Math.max(0, stat('fireSeconds'));
-        st.fireUntil = ctx.tick + Math.max(1, Math.round(seconds / ctx.dt));
-        st.burn = 0;
-        st.current = null;
-        st.status = 'onFire';
-        this.power.limitSupply(eid, 0);
-        ctx.events.emit('generator.fire', { eid, x, z, cause: overloaded ? 'overload' : 'lowO2', seconds });
+        this.ignite(eid, st, stat('fireSeconds'), overloaded ? 'overload' : 'lowO2');
         return stat('fireO2Use');
       }
     }
     return stat('o2Use') * rate;
+  }
+
+  private ignite(eid: number, st: MachineState, fireSeconds: number, cause: 'overload' | 'lowO2'): void {
+    const seconds = Math.max(0, fireSeconds);
+    const [x, z] = this.posOf(eid);
+    st.fireUntil = this.sim.tick + Math.max(1, Math.round(seconds / this.dt));
+    st.burn = 0;
+    st.current = null;
+    st.status = 'onFire';
+    this.power.limitSupply(eid, 0);
+    this.sim.events.emit('generator.fire', { eid, x, z, cause, seconds });
+  }
+
+  /** Debug ('debug.startFire'): set a generator alight, a running one if there is one. False if there is none to burn. */
+  startFire(): boolean {
+    const all = this.machines().filter((eid) => {
+      const st = this.state(eid);
+      return st?.kind === 'generator' && st.fireUntil < 0;
+    });
+    const eid = all.find((e) => this.state(e)!.status === 'working') ?? all[0];
+    const def = eid === undefined ? undefined : this.buildingDef(eid);
+    if (eid === undefined || !def) return false;
+    this.ignite(eid, this.state(eid)!, this.sim.modifiers.getStat(def.id, 'fireSeconds'), 'overload');
+    return true;
   }
 
   // ------------------------------------------------------------------ helpers

@@ -142,6 +142,12 @@ declare module '../net/commands' {
     'debug.fillStorage': { entity: number };
     /** Debug cheat (debug panel): while on, starting research completes it at once at no cost. Not saved. */
     'debug.freeResearch': { on: boolean };
+    /** Debug cheat (debug panel): while on, placed blueprints are finished at once at no cost. Not saved. */
+    'debug.freeBuild': { on: boolean };
+    /** Debug cheat (debug panel): set the station level. */
+    'debug.setLevel': { level: number };
+    /** Debug cheat (debug panel): set a combustion generator on fire. */
+    'debug.startFire': Record<string, never>;
     /** Debug cheat (debug panel): drift a glinting piece past the station (T117; at most one alive). */
     'debug.spawnGlint': Record<string, never>;
   }
@@ -1174,6 +1180,9 @@ export class Game {
       field.get(id)!.prize = pickPrize(this.sim, this.glint);
     });
     c.register('debug.freeResearch', (d) => void (this.research.free = !!d.on));
+    c.register('debug.freeBuild', (d) => void (this.construction.free = !!d.on));
+    c.register('debug.setLevel', (d) => (Number.isFinite(d.level) ? this.progress.setLevel(d.level) : 'bad level'));
+    c.register('debug.startFire', () => (this.production.startFire() ? undefined : 'no generator to burn'));
     this.logistics.registerCommands();
     this.construction.registerCommands(c);
     this.drones.registerCommands();

@@ -6,6 +6,7 @@
 import type { GameOptions } from '../game/config';
 import { Game } from '../game/game';
 import { gameFromSnapshot, type LoadReport } from '../game/loadGame';
+import { buildScene, sceneDef, sceneGameOptions } from '../game/scenes';
 import { buildStressStation, clampStressSize, STRESS_DEFAULT_SIZE, stressGameOptions } from '../game/stress';
 import { makeCommand, type Command } from '../net/commands';
 import { HOST_PLAYER_ID } from '../net/protocol';
@@ -15,6 +16,8 @@ import { cleanName, LEGACY_SLOT, newId, nextStationName, STRESS_SLOT, type GameI
 export interface StartedGame {
   game: Game;
   who: GameIdentity;
+  /** A debug test scene: never saved. */
+  scene?: string;
   /** How the load went; undefined for a fresh game. */
   report?: LoadReport;
 }
@@ -69,6 +72,16 @@ export async function startStress(size: number): Promise<StartedGame> {
   const rep = buildStressStation(game, { size });
   console.info(`[stress] generated in ${(performance.now() - t0).toFixed(0)} ms`, rep);
   return { game, who: STRESS_WHO };
+}
+
+/** A test scene from the debug panel (T133). */
+export async function startScene(id: string): Promise<StartedGame> {
+  const def = sceneDef(id);
+  if (!def) throw new Error(`no scene '${id}'`);
+  const game = await Game.create(sceneGameOptions(def, options(`scene-${id}`)));
+  game.newGame();
+  buildScene(game, def);
+  return { game, who: { gameId: newId(), name: def.name }, scene: id };
 }
 
 /**

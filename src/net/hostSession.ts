@@ -236,7 +236,8 @@ export class HostSession extends CoopSession {
         if (peer.stage !== 'loading') break;
         peer.stage = 'playing';
         this.queue.push({ playerId: peer.id, type: 'player.joined', data: { name: peer.name } });
-        // The one debug switch that isn't in the snapshot.
+        // The debug switches aren't in the snapshot.
+        if (this.game.construction.free) this.queue.push({ playerId: HOST_PLAYER_ID, type: 'debug.freeBuild', data: { on: true } });
         if (this.game.research.free) this.queue.push({ playerId: HOST_PLAYER_ID, type: 'debug.freeResearch', data: { on: true } });
         break;
       case 'cmd':

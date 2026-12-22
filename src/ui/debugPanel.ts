@@ -2,13 +2,15 @@
  * Debug panel (backquote): salvage tuning, stats and the live logistics job list. Off by default. Debug edits poke sim state
  * directly (not via commands), which would put co-op players' games out of step, so they are
  * disabled in co-op (`setCoop`). The exceptions are per-building cheats ("fill storage" on the selected building), "research for
- * free" and the story event triggers, which go out as debug commands (host only in co-op).
+ * free", "build for free", the station level and the event triggers, which go out as debug commands (host only in co-op).
  */
 import GUI, { type Controller } from 'lil-gui';
 import type { Game } from '../game/game';
 import type { CommandPayloads, CommandType } from '../net/commands';
 import type { Pick } from './menus/inspect';
 import { bump, getBox } from '../sim/inventory/inventory';
+import { MAX_DEBUG_LEVEL } from '../game/progress';
+import { SCENES } from '../game/scenes';
 import { timelineText } from '../game/timeline';
 import type { CameraRig } from '../render/cameraRig';
 
@@ -49,7 +51,7 @@ export class DebugPanel {
   private readonly direct: Controller[] = [];
   private readonly commands: Controller[] = [];
 
-  constructor(game: Game, rig: CameraRig, onWipe: () => void) {
+  constructor(game: Game, rig: CameraRig, onWipe: () => void, onScene: (id: string) => void) {
     this.game = game;
     this.gui = new GUI({ title: 'debug  (` to hide)' });
     const s = this.gui.addFolder('Stats');
@@ -85,7 +87,6 @@ export class DebugPanel {
       )
       .name('spawn wreck now');
     this.direct.push(...act.controllers);
-    this.commands.push(act.add({ glint: () => this.send?.('debug.spawnGlint', {}) }, 'glint').name('spawn glinting debris'));
     act
       .add(
         {
@@ -135,6 +136,26 @@ export class DebugPanel {
       )
       .name('research for free');
     this.commands.push(act.controllers.at(-1)!);
+    const cheats = {
+      build: (on: boolean) => this.send?.('debug.freeBuild', { on }),
+      level: (level: number) => this.send?.('debug.setLevel', { level }),
+      get free(): boolean {
+        return game.construction.free;
+      },
+      set free(on: boolean) {
+        this.build(on);
+      },
+      get stationLevel(): number {
+        return game.progress.level;
+      },
+      set stationLevel(level: number) {
+        this.level(level);
+      },
+    };
+    this.commands.push(
+      act.add(cheats, 'free').name('build for free'),
+      act.add(cheats, 'stationLevel', 1, MAX_DEBUG_LEVEL, 1).name('station level'),
+    );
     this.direct.push(act.add({ wipe: onWipe }, 'wipe').name('wipe save + restart (F9)'));
     // Story events (T97-T99) go out as debug commands, with their normal warning lead.
     const ev = this.gui.addFolder('Trigger event');
@@ -142,6 +163,8 @@ export class DebugPanel {
     ev.add({ storm: trigger('debris_storm') }, 'storm').name('debris storm');
     ev.add({ derelict: trigger('derelict_signal') }, 'derelict').name('derelict signal');
     ev.add({ surge: trigger('power_surge') }, 'surge').name('power surge');
+    ev.add({ fire: () => this.send?.('debug.startFire', {}) }, 'fire').name('generator fire');
+    ev.add({ glint: () => this.send?.('debug.spawnGlint', {}) }, 'glint').name('glinting debris');
     this.fillCtl = act
       .add(
         {
@@ -155,6 +178,11 @@ export class DebugPanel {
       .name('fill storage (selected building)');
     this.fillCtl.hide();
     this.commands.push(this.fillCtl, ...ev.controllers);
+    // Ready-built stations to try one thing in. The running game is saved first; a scene never is.
+    const sc = this.gui.addFolder('Scenes');
+    for (const d of SCENES) sc.add({ open: () => onScene(d.id) }, 'open').name(d.name);
+    this.direct.push(...sc.controllers);
+    sc.close();
     const jf = this.gui.addFolder('Logistics jobs');
     this.jobsEl = document.createElement('pre');
     this.jobsEl.className = 'debug-jobs';

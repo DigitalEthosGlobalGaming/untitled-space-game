@@ -7,7 +7,7 @@
  */
 import { BUS_DB_MAX, BUS_DB_MIN, formatDb } from '../../audio/mix';
 import type { AudioLevels } from '../../audio/levels';
-import { BUS_KEYS, type BusKey } from '../../audio/settings';
+import { SLIDER_KEYS, type BusKey } from '../../audio/settings';
 import { keyBadge, keyHint } from '../input/keyHints';
 import { arrowNav, button, h, svgIcon } from './dom';
 
@@ -26,7 +26,7 @@ export class AudioSliders {
 
   constructor(levels: AudioLevels) {
     this.levels = levels;
-    for (const k of BUS_KEYS) {
+    for (const k of SLIDER_KEYS) {
       const row = h('label', 'audio-row');
       const range = h('input', 'holo-range');
       range.type = 'range';
@@ -38,6 +38,7 @@ export class AudioSliders {
       range.addEventListener('input', () => {
         levels.setBusDb(k, Number(range.value));
         val.textContent = formatDb(Number(range.value));
+        levels.sample(k);
       });
       row.append(h('span', 'audio-name', BUS_LABELS[k]), range, val);
       this.sliders.set(k, { range, val });
