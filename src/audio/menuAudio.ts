@@ -6,6 +6,7 @@
 import { Howl, Howler } from 'howler';
 import type { AudioLevels } from './levels';
 import { busDbToGain, dbToGain } from './mix';
+import type { BusKey } from './settings';
 import { soundDef, type BusId, type SoundId } from './sounds';
 
 /** Hum level under its in-game one (dB). */
@@ -15,7 +16,7 @@ export class MenuAudio {
   private readonly levels: AudioLevels;
   private readonly howls = new Map<SoundId, Howl>();
   private readonly listeners = new AbortController();
-  private readonly off: () => void;
+  private readonly offs: (() => void)[];
   private hum: Howl | null = null;
   private over: Element | null = null;
 
@@ -37,14 +38,14 @@ export class MenuAudio {
     root.addEventListener('click', (e) => {
       if (enabledButton(e.target)) this.play('uiClick');
     }, opts);
-    this.off = levels.onChange(() => this.apply());
+    this.offs = [levels.onChange(() => this.apply()), levels.onSample((bus) => this.sample(bus))];
     this.apply();
     if (navigator.userActivation?.hasBeenActive) wake();
   }
 
   dispose(): void {
     this.listeners.abort();
-    this.off();
+    for (const off of this.offs) off();
     this.hum?.unload();
     for (const h of this.howls.values()) h.unload();
     this.howls.clear();
@@ -67,11 +68,16 @@ export class MenuAudio {
     return new Howl({ src: [`${import.meta.env.BASE_URL}assets/audio/${soundDef(id).files[0]}`], loop });
   }
 
-  private play(id: 'uiHover' | 'uiClick'): void {
+  /** Something to hear while a slider moves (the hum is always there for its own). */
+  private sample(bus: BusKey): void {
+    if (bus !== 'ambient') this.play(bus === 'sfx' ? 'buildComplete' : 'uiClick');
+  }
+
+  private play(id: 'uiHover' | 'uiClick' | 'buildComplete'): void {
     if (!this.hum) return;
     let h = this.howls.get(id);
     if (!h) this.howls.set(id, (h = this.howl(id)));
-    h.volume(this.gain(id, 'ui'));
+    h.volume(this.gain(id, soundDef(id).bus));
     h.play();
   }
 

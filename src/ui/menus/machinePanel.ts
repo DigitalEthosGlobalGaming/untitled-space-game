@@ -7,7 +7,7 @@
  *   selected item's yields ("scrap → iron 1–2 · copper 15%").
  * - Fabricator: recipe picker ('crafter.setRecipe'), inputs → outputs as icons, locked recipes
  *   greyed; missing inputs for the next craft.
- * - Generator: fuel selector ('generator.setFuel'), burn time left, room O₂, fire countdown.
+ * - Generator: fuel selector ('generator.setFuel'), burn time left, room O₂.
  * - Recycler: item selector (none / one found item; 'recycler.setItem') with its scrap chance,
  *   and a 0-10 request priority ('recycler.setPriority').
  *
@@ -19,7 +19,7 @@ import type { CommandPayloads, CommandType } from '../../net/commands';
 import { MAX_STORAGE_PRIORITY, MIN_STORAGE_PRIORITY, STORAGE_FILTER_NONE } from '../../sim/inventory/inventory';
 import type { MachineInfo } from '../../sim/production/production';
 import { button, h, icon, svgIcon } from './dom';
-import { itemName } from './inspect';
+import { conditionPct, itemName } from './inspect';
 import { fuelChoices, MACHINE_STATUS, recipeRows, recycleLine, recyclerChoices, seconds, statusLabel, smeltLine, smelterChoices } from './machineModel';
 
 type Send = <K extends CommandType>(type: K, data: CommandPayloads[K]) => void;
@@ -103,13 +103,13 @@ export function machineBlock(game: Game, eid: number, send: Send): MachineBlock 
     const info = game.production.machineInfo(eid);
     if (!info) return;
     const st = MACHINE_STATUS[info.status];
-    const fire = info.onFire ? ` · ${seconds(info.fireSecondsLeft ?? 0)}` : '';
+    const fire = info.status === 'onFire' || info.status === 'burnt' ? ` · condition ${conditionPct(game, eid)}%` : '';
     const label = statusLabel(game, info);
     const key = `${label}|${fire}`;
     if (key !== shownStatus) {
       shownStatus = key;
       status.className = `machine-status tone-${st.tone}`;
-      const ic = info.status === 'onFire' ? 'fire' : info.status === 'noAir' ? 'air' : info.status === 'unpowered' ? 'unpowered' : info.status === 'working' ? 'building' : info.status === 'off' ? 'idle' : 'waiting';
+      const ic = info.status === 'onFire' || info.status === 'burnt' ? 'fire' : info.status === 'noAir' ? 'air' : info.status === 'unpowered' ? 'unpowered' : info.status === 'working' ? 'building' : info.status === 'off' ? 'idle' : 'waiting';
       statusIcon.replaceWith((statusIcon = svgIcon(ic, `status-icon tone-${st.tone}`)));
       statusText.textContent = `${label}${fire}`;
     }

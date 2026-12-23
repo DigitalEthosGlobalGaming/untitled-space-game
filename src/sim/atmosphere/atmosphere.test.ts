@@ -28,11 +28,11 @@ describe('AtmosphereSystem', () => {
     expect(atmo.pressureAt(a)).toBeCloseTo(9 / 25, 5);
     expect(atmo.pressureAt(b)).toBeCloseTo(atmo.pressureAt(a), 9);
     expect(atmo.o2PressureAt(b)).toBeCloseTo((9 * 0.21) / 25, 5);
-    // closing splits again, gas conserved by tile share
+    // closing splits again; what stood in the doorway goes back into the rooms
     g.setDoorOpen(door, false);
     atmo.step(0);
     const total = atmo.pressureAt(a) * 9 + atmo.pressureAt(b) * 15;
-    expect(total).toBeCloseTo(9 - 9 / 25, 4); // the door tile's share left with the door
+    expect(total).toBeCloseTo(9, 9);
   });
 
   it('vents a breached room to zero over a few seconds and reports holes + vent vectors', () => {

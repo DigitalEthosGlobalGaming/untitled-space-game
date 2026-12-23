@@ -86,9 +86,10 @@ export class VoiceLimiter {
   }
 }
 
-/** Bus volume sliders (settings panel) run in dB over this range; the bottom stop is silence. */
+/** Bus volume sliders (settings panel) run in dB over this range; the bottom stop is silence. The top is
+ * full volume: Howler ignores gains above 1, so a slider past 0 dB would do nothing. */
 export const BUS_DB_MIN = -40;
-export const BUS_DB_MAX = 6;
+export const BUS_DB_MAX = 0;
 
 /** Clamp a slider dB value to the slider range (non-finite = silence). */
 export function clampBusDb(db: number): number {
@@ -102,11 +103,11 @@ export function busDbToGain(db: number): number {
   return d <= BUS_DB_MIN ? 0 : dbToGain(d);
 }
 
-/** Slider label: "-12 dB", "+3 dB", "0 dB", "off". */
+/** Slider label: "-12 dB", "0 dB", "off". */
 export function formatDb(db: number): string {
   const d = Math.round(clampBusDb(db));
   if (d <= BUS_DB_MIN) return 'off';
-  return `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)} dB`;
+  return `${d < 0 ? '−' : ''}${Math.abs(d)} dB`;
 }
 
 /** Old 0..1 slider settings (squared gain) -> dB, for migrating saved levels. */

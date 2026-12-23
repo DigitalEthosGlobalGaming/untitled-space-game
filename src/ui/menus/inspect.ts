@@ -155,6 +155,26 @@ function batteryPct(game: Game, eid: number): number {
   return cap > 0 ? Math.round((100 * bat.charge[eid]!) / cap) : 0;
 }
 
+/** A building's condition as a whole percentage; under 100 until it is fully repaired. */
+export function conditionPct(game: Game, eid: number): number {
+  return Math.floor(game.fire.condition(eid) * 100);
+}
+
+function makesO2(def: BuildingDef): boolean {
+  return (def.o2Supply ?? 0) > 0;
+}
+
+function inSealedRoom(game: Game, eid: number): boolean {
+  const fp = game.station.grid.getBuilding(eid);
+  const room = fp && game.station.rooms.roomAt(game.station.grid.index(fp.x, fp.y));
+  return !!room && !room.exposed;
+}
+
+/** Room O₂ as a share of normal air, at most 100. */
+function roomO2Pct(game: Game, eid: number): number {
+  return Math.min(100, Math.round((game.fire.o2At(eid) / 0.21) * 100));
+}
+
 /** Minimal status for the hover label: the single most important thing. */
 export function pickStatus(game: Game, p: Pick): PickStatus {
   const w = game.sim.world;
@@ -162,7 +182,8 @@ export function pickStatus(game: Game, p: Pick): PickStatus {
     const def = buildingDefOf(game, p.eid);
     if (game.construction.isBuildingMarked(p.eid)) return { icon: 'marked', tone: 'bad', label: 'marked for deconstruction' };
     const mi = p.kind === 'building' ? game.production.machineInfo(p.eid) : undefined;
-    if (mi?.status === 'onFire') return { icon: 'fire', tone: 'bad', label: `on fire ${Math.ceil(mi.fireSecondsLeft ?? 0)} s` };
+    if (game.fire.isBurning(p.eid)) return { icon: 'fire', tone: 'bad', label: `on fire: condition ${conditionPct(game, p.eid)}%` };
+    if (game.fire.isDead(p.eid)) return { icon: 'fire', tone: 'bad', label: 'burnt out: needs repair' };
     if (def.placement?.requiresOpenSky && game.power.noSky(p.eid, def)) return { icon: 'unpowered', tone: 'bad', label: 'no sky' };
     const st = usesPower(def) ? game.power.status(p.eid) : 'none';
     if (usesPower(def) && game.power.isOutage(p.eid)) return { icon: 'unpowered', tone: 'bad', label: 'surge: offline' };
@@ -180,6 +201,7 @@ export function pickStatus(game: Game, p: Pick): PickStatus {
       const top = storageHeld(storage)[0];
       return top ? { icon: { item: top }, tone: 'info', label: `${total(storage.items)}/${storage.capacity ?? 0}` } : { icon: 'idle', tone: 'info', label: 'empty' };
     }
+    if (makesO2(def) && p.kind === 'building') return inSealedRoom(game, p.eid) ? { icon: 'air', tone: 'good', label: `making O₂ · room ${roomO2Pct(game, p.eid)}%` } : { icon: 'air', tone: 'bad', label: 'room is open to space' };
     if (st === 'powered') return { icon: 'powered', tone: 'good', label: 'powered' };
     return { icon: 'ok', tone: 'info', label: '' };
   }
@@ -276,6 +298,16 @@ export function pickDetails(game: Game, p: Pick): DetailSection[] {
         status.push({ kind: 'text', label: 'grid', value: `${watts(net.demand)} / ${watts(net.generation)} W used${stored}`, tone: net.brownout ? 'bad' : undefined });
       }
     }
+    const condition = conditionPct(game, p.eid);
+    if (game.fire.isBurning(p.eid)) status.push({ kind: 'text', label: 'fire', value: 'burning: stopped until it is out', tone: 'bad' });
+    else if (game.fire.isDead(p.eid)) status.push({ kind: 'text', label: 'fire', value: 'burnt out: stopped until drones repair it', tone: 'bad' });
+    if (condition < 100) status.push({ kind: 'text', label: 'condition', value: `${condition}%`, tone: condition < 50 ? 'bad' : 'warn' });
+    if (makesO2(def) && p.kind === 'building') {
+      const sealed = inSealedRoom(game, p.eid);
+      const on = sealed && game.power.isPowered(p.eid);
+      status.push({ kind: 'text', label: 'oxygen', value: on ? 'filling this room' : sealed ? 'stopped: no power' : 'stopped: the room is open to space', tone: on ? 'good' : 'bad' });
+      if (sealed) status.push({ kind: 'text', label: 'room O₂', value: `${roomO2Pct(game, p.eid)}%` });
+    }
     if (def.tags.includes('charger')) {
       const u = game.drones.chargerUse(p.eid);
       status.push({ kind: 'text', label: 'charging', value: `${u.charging}/${u.slots}${u.queued ? ` (+${u.queued} waiting)` : ''}`, tone: u.charging > 0 ? 'good' : undefined });
@@ -364,6 +396,10 @@ function describeTask(game: Game, t: DroneTask | null): string {
       return `recharge (${t.phase})`;
     case 'repair':
       return `repair hull (${t.phase})`;
+    case 'mend':
+      return `repair ${buildingDefOf(game, t.building).name.toLowerCase()} (${t.phase})`;
+    case 'douse':
+      return `put out fire (${t.phase})`;
     case 'build':
       return `build ${game.construction.siteDef(t.site).name.toLowerCase()} (${t.phase})`;
     case 'deconstruct':

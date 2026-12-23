@@ -69,6 +69,8 @@ export class GameSession {
   onMenu: (() => void) | null = null;
   /** Debug: delete this game's autosave and start over. */
   onWipe: (() => void) | null = null;
+  /** Debug: leave for a test scene. */
+  onScene: ((id: string) => void) | null = null;
   /** The autosave started or stopped failing. */
   onSaveProblem: ((problem: string | null) => void) | null = null;
   /** After every drawn frame. */
@@ -201,6 +203,7 @@ export class GameSession {
       dispatch: (cmd) => this.send(cmd),
       onMenu: () => this.onMenu?.(),
       onWipe: () => this.onWipe?.(),
+      onScene: (id) => this.onScene?.(id),
     });
   }
 

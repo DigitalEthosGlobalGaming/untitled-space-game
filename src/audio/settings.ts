@@ -16,6 +16,8 @@ export interface AudioSettings {
 }
 
 export const BUS_KEYS = ['master', 'music', 'sfx', 'ambient', 'ui'] as const;
+/** The buses with a slider. Music has none until the game has music. */
+export const SLIDER_KEYS = ['master', 'sfx', 'ambient', 'ui'] as const satisfies readonly BusKey[];
 export type BusKey = (typeof BUS_KEYS)[number];
 
 export function defaultSettings(): AudioSettings {

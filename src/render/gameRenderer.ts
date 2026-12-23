@@ -23,6 +23,8 @@ import { CatchView } from './views/catchView';
 import { DebrisView } from './views/debrisView';
 import { DroneView } from './views/droneView';
 import { CollectorRanges, collectorZones, type CollectorZone } from './views/collectorRanges';
+import { WorldFx } from './effects/worldFx';
+import { FireView } from './views/fireView';
 import { MachinesView } from './views/machinesView';
 import { OverlayView } from './views/overlayView';
 import { StationView } from './views/stationView';
@@ -112,7 +114,11 @@ export class GameRenderer {
   readonly story: StoryView;
   /** Room air, breaches, ejecta (T101/T102). */
   readonly air: AirView;
-  /** Machine activity, output pops, generator fires (T104-T106). */
+  /** Flames, smoke, sparks, arcs… shared by the views. */
+  readonly fx: WorldFx;
+  /** Fires and fire damage (T142/T143). */
+  readonly fires: FireView;
+  /** Machine activity, output pops (T104-T106). */
   readonly machines: MachinesView;
   /** Tug flashes, glinting debris (T115, T117). */
   readonly catches: CatchView;
@@ -185,6 +191,7 @@ export class GameRenderer {
     this.debris = new DebrisView(scene, game.sim.registry);
     this.beams = new Beams(scene);
     this.particles = new Particles(scene);
+    this.fx = new WorldFx(scene);
     this.flashes = new Flashes(scene);
     this.buildings = new BuildingsView(scene, game);
     this.drones = new DroneView(scene, game, this.particles);
@@ -201,14 +208,18 @@ export class GameRenderer {
     this.overlay = new OverlayView(scene, game, (o) => this.ctx.labelAnchor(o));
     this.focusRanges = new CollectorRanges(scene);
     this.guideLines = new DashLines(scene, 6);
-    this.story = new StoryView(scene, game, { debris: this.debris, buildings: this.buildings, particles: this.particles, flashes: this.flashes, rig: this.rig });
+    this.story = new StoryView(scene, game, { debris: this.debris, buildings: this.buildings, particles: this.particles, flashes: this.flashes, fx: this.fx, rig: this.rig });
     this.air = new AirView(scene, game, { particles: this.particles, flashes: this.flashes, debris: this.debris, drones: this.drones, station: this.station, rig: this.rig });
-    this.machines = new MachinesView(scene, game, { particles: this.particles, flashes: this.flashes, rig: this.rig });
-    this.catches = new CatchView(scene, game, { debris: this.debris, particles: this.particles, flashes: this.flashes });
+    this.fires = new FireView(scene, game, { fx: this.fx, rig: this.rig, dronePoses: this.drones.poses });
+    this.machines = new MachinesView(scene, game, this.fx);
+    this.catches = new CatchView(scene, game, { debris: this.debris, particles: this.particles, flashes: this.flashes, fx: this.fx });
     this.detail = new ModelDetail(scene);
     this.station.dronePoses = this.drones.poses;
-    this.particles.setViewportHeight(window.innerHeight);
-    const fit = () => this.particles.setViewportHeight(window.innerHeight);
+    const fit = () => {
+      this.particles.setViewportHeight(window.innerHeight);
+      this.fx.smoke.setViewportHeight(window.innerHeight);
+    };
+    fit();
     window.addEventListener('resize', fit);
     this.offs.push(() => window.removeEventListener('resize', fit));
     this.flyers.onArrive = () => this.station.squashCore(0.35);
@@ -247,7 +258,9 @@ export class GameRenderer {
     for (const off of this.offs) off();
     this.story.dispose();
     this.air.dispose();
+    this.fires.dispose();
     this.machines.dispose();
+    this.fx.dispose();
     this.catches.dispose();
     this.ctx.dispose();
   }
@@ -580,6 +593,7 @@ export class GameRenderer {
     this.catches.drawBeams(this.beams, this.station.coreEye, this.rig.camera, this.time);
     this.beams.end();
 
+    this.fx.begin();
     this.story.reduceFlash = this.reduceFlash;
     this.story.update(realDt, paused);
     // Surge (T112): the station lights dip, the trip blooms.
@@ -587,11 +601,14 @@ export class GameRenderer {
     this.ctx.bloom.intensity = this.bloomBase + this.story.bloomBoost;
     this.air.reduceFlash = this.reduceFlash;
     this.air.update(realDt, paused);
+    this.fires.reduceFlash = this.reduceFlash;
+    this.fires.update(realDt, paused);
     this.machines.reduceFlash = this.reduceFlash;
     this.machines.update(realDt, paused);
     this.catches.reduceFlash = this.reduceFlash;
     this.catches.update(realDt, this.time, paused, this.hoverId);
 
+    this.fx.end(paused ? 0 : realDt, this.reduceFlash);
     this.flyers.update(realDt, this.station.coreEye);
     this.particles.update(realDt);
     this.flashes.update(realDt);
@@ -680,8 +697,9 @@ export class GameRenderer {
   private fitCameraBounds(): void {
     const st = this.game.station;
     const sc = this.game.salvage.field.config;
-    const lineMin = Math.min(sc.spawnLine.ax, sc.spawnLine.bx);
-    const lineMax = Math.max(sc.spawnLine.ax, sc.spawnLine.bx);
+    const line = this.game.salvage.field.spawnLine;
+    const lineMin = Math.min(line.ax, line.bx);
+    const lineMax = Math.max(line.ax, line.bx);
     // Upstream side only: with a rightward drift the line is on the left.
     this.rig.keepOut.minX = sc.driftX >= 0 ? lineMax + SPAWN_HIDE_MARGIN : -Infinity;
     this.rig.keepOut.maxX = sc.driftX < 0 ? lineMin - SPAWN_HIDE_MARGIN : Infinity;

@@ -34,8 +34,8 @@ describe('Core reach research', () => {
       ranges.push(g.coreEmitter()!.range);
       standoffs.push(g.coreStandoff());
     }
-    // salvage_collectors adds +2 before the chain; the chain adds +2, +3, +4.
-    expect(ranges).toEqual([range0, range0 + 4, range0 + 7, range0 + 11]);
+    // salvage_collectors adds +2 before the chain; the chain adds +8, +12, +16.
+    expect(ranges).toEqual([range0, range0 + 10, range0 + 22, range0 + 38]);
     expect(standoffs.map((s) => s - standoff0)).toEqual([0, 0.5, 1, 1.5]);
     expect(hopper()).toBeCloseTo(catch0 + 1.5);
     expect(g.coreEmitter()!.hopperStandoff).toBeCloseTo(standoff0 + 1.5);

@@ -329,7 +329,7 @@ export class GameStory {
     const dirX = num(d.dirX, 1);
     const dirZ = num(d.dirZ, 0);
     const spread = num(d.spread, 5);
-    const b = field.config.bounds;
+    const b = field.bounds;
     const m = g.salvage.tuning.despawnMargin - 1;
     while (acc >= 1) {
       acc -= 1;
@@ -363,10 +363,10 @@ export class GameStory {
         const speed = num(p.speed, 1.6);
         const side = sim.rng.chance(0.5) ? 1 : -1;
         const offset = sim.rng.range(num(p.laneMin, 7), num(p.laneMax, 11));
-        const b = c.bounds;
+        const b = g.salvage.field.bounds;
         const margin = g.salvage.tuning.despawnMargin;
         // Enter on the upstream spawn line, offset sideways from the Core; drift straight downstream.
-        const entryX = c.spawnLine.ax;
+        const entryX = g.salvage.field.spawnLine.ax;
         const entryZ = Math.max(b.minZ, Math.min(b.maxZ, g.coreZ + side * offset));
         const vx = ux * speed;
         const vz = uz * speed;

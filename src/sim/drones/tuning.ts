@@ -6,6 +6,8 @@
 export interface DroneWeights {
   /** Battery below `lowBattery`: go charge (preempts everything). */
   recharge: number;
+  /** Put out a fire. */
+  douse: number;
   repair: number;
   build: number;
   deconstruct: number;

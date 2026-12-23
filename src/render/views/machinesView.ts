@@ -2,38 +2,36 @@
  * Production machines in the world (T104-T106). Read-only over sim state: machine states are
  * polled a few times a second (`game.production.state`), one-shots come from events.
  *
- * - Smelter: an orange glow on it while it works, flickering a little.
- * - Fabricator: a work light that blinks while it crafts (steady amber while it waits for input).
- * - Recycler: a green glow pulsing on top while it breaks an item down.
- * - Combustion generator: a smoke puff from its stack every second or so while it burns.
+ * - Smelter: embers stream off the top over a low flame, and molten light flickers on the deck.
+ * - Fabricator: bursts of white-blue welding sparks with a small arc (amber light while it waits).
+ * - Recycler: chips of the item tumble out over the deck.
+ * - Combustion generator: exhaust smoke, with now and then a lick of flame.
+ * - O2 Generator (T149): pale vapour rolls out of all four sides while it feeds the room.
  * - Output pops: the items a smelt / craft gives pop up off the machine as icons and fade.
- * - Generator fire (T106): flames and smoke on the building, a flickering red glow and a pulsing
- *   red outline (the warning) until 'generator.fireOut', when the smoke clears in one last puff.
+ * Fires are drawn by FireView.
  */
 import * as THREE from 'three';
 import type { Game } from '../../game/game';
 import type { MachineKind } from '../../sim/production/production';
-import type { CameraRig } from '../cameraRig';
-import { glowTexture, type Flashes } from '../effects/flashes';
-import { HighlightBoxes, type BoxSpec } from '../effects/highlightBoxes';
-import type { Particles } from '../effects/particles';
+import { Building } from '../../sim/ecs/components';
+import { queryEntities } from '../../sim/ecs/world';
+import type { WorldFx } from '../effects/worldFx';
 import { footprintBox } from '../footprints';
 import { ITEM_COLORS, itemIconTexture } from '../itemIcons';
 
 const POLL = 0.2;
-const SMELT_GLOW = new THREE.Color(2.4, 0.9, 0.25);
-const FAB_ON = new THREE.Color(0.5, 2.2, 2.6);
-const FAB_WAIT = new THREE.Color(1.2, 0.75, 0.15);
-const RECYCLE_GLOW = new THREE.Color(0.6, 2.4, 0.9);
-const FIRE_GLOW = new THREE.Color(2.8, 0.7, 0.15);
-const FIRE_RED = new THREE.Color(1.6, 0.25, 0.1);
-const FLAME = 0xff7a2a;
-const FLAME_HOT = 0xffd27a;
-const SMOKE = 0x7d7873;
+const MOLTEN = new THREE.Color(1.7, 0.6, 0.12);
+const WELD = new THREE.Color(0.35, 0.8, 1.3);
+const WAIT = new THREE.Color(0.7, 0.42, 0.08);
+const AIR = new THREE.Color(0.12, 0.45, 0.6);
+const EMBER = 0xff9a3a;
+const WELD_SPARK = 0xcdf0ff;
+const EXHAUST = 0x3a3634;
+const VAPOUR = 0xbfeeff;
 const POP_LIFE = 1.1;
 
 interface MachineFx {
-  kind: MachineKind;
+  kind: MachineKind | 'o2';
   x: number;
   z: number;
   /** Model top (world y). */
@@ -43,12 +41,13 @@ interface MachineFx {
   d: number;
   working: boolean;
   waiting: boolean;
-  onFire: boolean;
-  /** Eased 0..1 activity (glows fade in / out). */
+  /** Item being worked (a recycler's chips take its colour). */
+  item: string | null;
+  /** Eased 0..1 activity (light and flames fade in / out). */
   k: number;
-  glow: THREE.Sprite;
-  smokeT: number;
-  flameT: number;
+  /** Seconds to the next puff / burst, and of the burst still to run. */
+  t: number;
+  burst: number;
   seen: number;
 }
 
@@ -61,23 +60,11 @@ interface Pop {
   age: number;
 }
 
-function glowSprite(scale: number): THREE.Sprite {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-  s.scale.setScalar(scale);
-  s.visible = false;
-  return s;
-}
-
 export class MachinesView {
   private readonly game: Game;
   private readonly root = new THREE.Group();
-  private readonly particles: Particles;
-  private readonly flashes: Flashes;
-  private readonly rig: CameraRig;
+  private readonly world: WorldFx;
   private readonly fx = new Map<number, MachineFx>();
-  private readonly fireBoxes: HighlightBoxes;
-  private readonly fireList: BoxSpec[] = [];
-  private fireKey = '';
   private readonly pops: Pop[] = [];
   private readonly popPool: THREE.Sprite[] = [];
   private readonly offs: (() => void)[] = [];
@@ -86,13 +73,10 @@ export class MachinesView {
   private time = 0;
   reduceFlash = false;
 
-  constructor(scene: THREE.Scene, game: Game, deps: { particles: Particles; flashes: Flashes; rig: CameraRig }) {
+  constructor(scene: THREE.Scene, game: Game, world: WorldFx) {
     this.game = game;
-    this.particles = deps.particles;
-    this.flashes = deps.flashes;
-    this.rig = deps.rig;
+    this.world = world;
     scene.add(this.root);
-    this.fireBoxes = new HighlightBoxes(this.root, 16, { fill: 0.12, edge: 1, pulseSpeed: 7, pulseDepth: 0.6 });
     this.subscribe();
   }
 
@@ -100,30 +84,19 @@ export class MachinesView {
     for (const off of this.offs) off();
   }
 
-  private fi(i: number): number {
-    return this.reduceFlash ? i * 0.35 : i;
-  }
-
   private subscribe(): void {
     const ev = this.game.sim.events;
     this.offs.push(
-      ev.on('smelter.smelted', (e) => this.popOutputs(e.eid, e.x, e.z, e.outputs)),
-      ev.on('crafter.crafted', (e) => this.popOutputs(e.eid, e.x, e.z, e.outputs)),
-      ev.on('recycler.recycled', (e) => this.popOutputs(e.eid, e.x, e.z, e.outputs)),
-      ev.on('generator.fire', (e) => {
-        this.pollT = 0;
-        const f = this.centre(e.eid, e.x, e.z);
-        this.flashes.spawn(f.x, f.top * 0.7, f.z, FLAME, 3, 0.45, this.fi(4), 1.8);
-        this.particles.burst(f.x, f.top * 0.6, f.z, { count: 40, color: FLAME, intensity: 3.5, speed: [1.5, 5], life: [0.3, 0.8], size: [0.08, 0.2], lift: 1.2, drag: 2 });
-        this.particles.burst(f.x, f.top * 0.8, f.z, { count: 16, color: SMOKE, intensity: 0.6, speed: [0.5, 1.5], life: [1, 1.8], size: [0.3, 0.6], lift: 1.5, drag: 1.5 });
-        this.rig.addTraumaLimited('fire', 0.25, 0.3, 0.4);
+      ev.on('smelter.smelted', (e) => {
+        this.popOutputs(e.eid, e.x, e.z, e.outputs);
+        const c = this.centre(e.eid, e.x, e.z);
+        this.world.sparks.burst(c.x, c.top, c.z, { count: 26, color: EMBER, intensity: 4, speed: [1.5, 3.6], life: [0.5, 1.1], up: 0.8 });
       }),
-      ev.on('generator.fireOut', (e) => {
-        this.pollT = 0;
-        // The smoke clears: one big grey billow and a hiss of steam, then nothing.
-        const f = this.centre(e.eid, e.x, e.z);
-        this.particles.burst(f.x, f.top * 0.8, f.z, { count: 28, color: SMOKE, intensity: 0.7, speed: [0.6, 2.2], life: [1.2, 2.2], size: [0.35, 0.8], lift: 1.6, drag: 1.2 });
-        this.particles.burst(f.x, f.top * 0.8, f.z, { count: 14, color: 0xdff4ff, intensity: 1, speed: [1, 3], life: [0.4, 0.9], size: [0.1, 0.22], lift: 1.2, drag: 2 });
+      ev.on('crafter.crafted', (e) => this.popOutputs(e.eid, e.x, e.z, e.outputs)),
+      ev.on('recycler.recycled', (e) => {
+        this.popOutputs(e.eid, e.x, e.z, e.outputs);
+        const c = this.centre(e.eid, e.x, e.z);
+        this.world.scraps.toss(c.x, c.top, c.z, 7, ITEM_COLORS[e.item] ?? 0x9aa3ad, 1.9);
       }),
     );
   }
@@ -157,7 +130,7 @@ export class MachinesView {
       s.visible = true;
       this.pops.push({ sprite: s, x: c.x, y: c.top + 0.15, z: c.z, dx: (i - (outputs.length - 1) / 2) * 0.35, age: -i * 0.08 });
       const col = ITEM_COLORS[o.item];
-      if (col) this.particles.burst(c.x, c.top, c.z, { count: 5, color: col, intensity: 2, speed: [0.6, 1.6], life: [0.25, 0.5], size: [0.05, 0.1], lift: 1 });
+      if (col) this.world.sparks.burst(c.x, c.top, c.z, { count: 5, color: col, intensity: 2, speed: [0.8, 1.8], life: [0.25, 0.5], up: 0.7 });
     });
   }
 
@@ -170,7 +143,6 @@ export class MachinesView {
       this.poll();
     }
     for (const f of this.fx.values()) this.animate(f, dt, sdt);
-    this.fireBoxes.update(dt);
     this.updatePops(dt);
   }
 
@@ -178,102 +150,91 @@ export class MachinesView {
 
   private poll(): void {
     const g = this.game;
-    const pass = ++this.pass;
-    const fires: string[] = [];
-    this.fireList.length = 0;
+    this.pass++;
     for (const eid of g.production.machines()) {
       const st = g.production.state(eid);
-      const fp = g.station.grid.getBuilding(eid);
-      if (!st || !fp) continue;
-      let f = this.fx.get(eid);
-      if (!f || f.kind !== st.kind) {
-        if (f) this.drop(eid, f);
-        const b = footprintBox(g, fp, 0, eid);
-        f = { kind: st.kind, x: b.x, z: b.z, top: b.height, w: b.w, d: b.d, working: false, waiting: false, onFire: false, k: 0, glow: glowSprite(1), smokeT: Math.random(), flameT: 0, seen: 0 };
-        this.root.add(f.glow);
-        this.fx.set(eid, f);
-      }
-      f.seen = pass;
+      const f = st && this.track(eid, st.kind);
+      if (!f) continue;
       f.working = st.status === 'working';
       f.waiting = st.status === 'noInput' || st.status === 'outputFull';
-      f.onFire = st.status === 'onFire';
-      if (f.onFire) {
-        fires.push(String(eid));
-        this.fireList.push(footprintBox(g, fp, FIRE_RED, eid, 0.12));
-      }
+      f.item = st.kind === 'recycler' ? st.current : null;
     }
-    for (const [eid, f] of this.fx) if (f.seen !== pass) this.drop(eid, f);
-    const key = fires.join(',');
-    if (key !== this.fireKey) {
-      this.fireKey = key;
-      this.fireBoxes.set(this.fireList);
+    for (const eid of queryEntities(g.sim.world, [Building])) {
+      if (eid === g.coreEid || !((g.sim.registry.buildings.tryGet(g.sim.defOf(eid)?.id ?? '')?.o2Supply ?? 0) > 0)) continue;
+      const f = this.track(eid, 'o2');
+      const fp = g.station.grid.getBuilding(eid);
+      const room = fp && g.station.rooms.roomAt(g.station.grid.index(fp.x, fp.y));
+      if (f) f.working = !!room && !room.exposed && g.power.isPowered(eid);
     }
+    for (const [eid, f] of this.fx) if (f.seen !== this.pass) this.fx.delete(eid);
   }
 
-  private drop(eid: number, f: MachineFx): void {
-    this.root.remove(f.glow);
-    f.glow.material.dispose();
-    this.fx.delete(eid);
+  private track(eid: number, kind: MachineFx['kind']): MachineFx | null {
+    const fp = this.game.station.grid.getBuilding(eid);
+    if (!fp) return null;
+    let f = this.fx.get(eid);
+    if (!f || f.kind !== kind) {
+      const b = footprintBox(this.game, fp, 0, eid, 0);
+      f = { kind, x: b.x, z: b.z, top: b.height, w: b.w, d: b.d, working: false, waiting: false, item: null, k: 0, t: Math.random(), burst: 0, seen: 0 };
+      this.fx.set(eid, f);
+    }
+    f.seen = this.pass;
+    return f;
   }
 
   // ------------------------------------------------------------------ per frame
 
   private animate(f: MachineFx, dt: number, sdt: number): void {
-    const target = f.onFire || f.working ? 1 : f.waiting && f.kind === 'crafter' ? 0.5 : 0;
-    f.k += (target - f.k) * (1 - Math.exp(-4 * dt));
-    const glow = f.glow;
-    const mat = glow.material as THREE.SpriteMaterial;
-    if (f.onFire) {
-      const flick = 0.7 + 0.3 * Math.sin(this.time * 23 + f.x) * Math.sin(this.time * 9.7);
-      mat.color.copy(FIRE_GLOW).multiplyScalar(flick * f.k);
-      glow.position.set(f.x, f.top * 0.6, f.z);
-      glow.scale.setScalar(Math.max(f.w, f.d) * 1.6);
-      glow.visible = true;
-      this.flames(f, sdt);
-      return;
-    }
+    f.k += ((f.working ? 1 : 0) - f.k) * (1 - Math.exp(-4 * dt));
+    f.t -= sdt;
+    const due = f.working && sdt > 0 && f.t <= 0;
+    const { sparks, arcs, flames, smoke, scraps, light } = this.world;
+    const rnd = (size: number): number => (Math.random() - 0.5) * size;
     if (f.kind === 'smelter') {
-      const flick = 0.85 + 0.15 * Math.sin(this.time * 7 + f.z) * Math.sin(this.time * 3.1 + f.x);
-      mat.color.copy(SMELT_GLOW).multiplyScalar(f.k * flick);
-      glow.position.set(f.x, f.top * 0.45, f.z);
-      glow.scale.setScalar(Math.max(f.w, f.d) * 1.25);
-      glow.visible = f.k > 0.02;
-    } else if (f.kind === 'crafter') {
-      // Work light on top: blinks while crafting, steady amber while waiting.
-      const on = f.working ? (Math.sin(this.time * 2 * Math.PI * 2.2) > 0 ? 1 : 0.12) : 1;
-      mat.color.copy(f.working ? FAB_ON : FAB_WAIT).multiplyScalar(on * f.k);
-      glow.position.set(f.x + f.w * 0.3, f.top + 0.08, f.z - f.d * 0.3);
-      glow.scale.setScalar(0.45);
-      glow.visible = f.k > 0.02;
-    } else if (f.kind === 'recycler') {
-      const pulse = 0.65 + 0.35 * Math.sin(this.time * 2 * Math.PI * 1.5 + f.x);
-      mat.color.copy(RECYCLE_GLOW).multiplyScalar(f.k * pulse);
-      glow.position.set(f.x, f.top + 0.05, f.z);
-      glow.scale.setScalar(Math.max(f.w, f.d) * 0.9);
-      glow.visible = f.k > 0.02;
-    } else {
-      glow.visible = false;
-      // Smoke puffs from the exhaust stack while burning.
-      if (f.working && sdt > 0) {
-        f.smokeT -= sdt;
-        if (f.smokeT <= 0) {
-          f.smokeT = 0.7 + Math.random() * 0.6;
-          this.particles.burst(f.x + f.w * 0.38, f.top + 0.05, f.z - f.d * 0.31, { count: 4, color: SMOKE, intensity: 0.45, speed: [0.2, 0.5], life: [1.1, 1.8], size: [0.22, 0.4], lift: 3, drag: 0.8 });
-        }
+      const flick = this.reduceFlash ? 0.9 : 0.8 + 0.14 * Math.sin(this.time * 7 + f.z) + 0.08 * Math.sin(this.time * 17.3 + f.x);
+      light.add(f.x, f.z, f.w, f.d, MOLTEN, f.k * flick * 0.75);
+      if (f.k > 0.05) for (let i = 0; i < 3; i++) flames.add(f.x + (i - 1) * f.w * 0.16, f.top * 0.88, f.z + (i % 2) * 0.12, 0.42 * f.k, (0.42 + 0.12 * i) * f.k, 0.21 + i * 0.29, 0.5);
+      if (due) {
+        f.t = 0.09 + Math.random() * 0.1;
+        sparks.burst(f.x + rnd(f.w * 0.4), f.top, f.z + rnd(f.d * 0.4), { count: 1, color: EMBER, intensity: 3.5, speed: [0.6, 1.5], life: [0.6, 1.3], up: 0.9, gravity: -0.4, width: 0.014 });
       }
+    } else if (f.kind === 'crafter') {
+      // Weld, pause, weld: sparks shower off one spot at a time.
+      f.burst -= sdt;
+      if (due && f.burst <= 0) {
+        f.burst = 0.25 + Math.random() * 0.5;
+        f.t = f.burst + 0.2 + Math.random() * 0.6;
+        // Over the housing, which fills the back right of the footprint.
+        const x = f.x + f.w * 0.17 + rnd(f.w * 0.22);
+        const z = f.z - f.d * 0.17 + rnd(f.d * 0.24);
+        arcs.strike({ x, y: f.top + 0.45, z }, { x: x + rnd(0.2), y: f.top * 0.85, z: z + rnd(0.2) }, { life: f.burst, width: 0.018, intensity: 3 });
+        sparks.burst(x, f.top * 0.9, z, { count: 22, color: WELD_SPARK, intensity: 4.5, speed: [1.2, 3.6], life: [0.3, 0.8], up: 0.45, width: 0.014 });
+      }
+      if (f.working) light.add(f.x, f.z, f.w, f.d, WELD, f.burst > 0 ? (this.reduceFlash ? 0.4 : 0.5 + 0.5 * Math.random()) : 0.12);
+      else if (f.waiting) light.add(f.x, f.z, f.w, f.d, WAIT, 0.35);
+    } else if (f.kind === 'recycler') {
+      if (due) {
+        f.t = 0.22 + Math.random() * 0.2;
+        scraps.toss(f.x, f.top, f.z, 2, (f.item && ITEM_COLORS[f.item]) || 0x9aa3ad, 1.1, 0.085);
+        if (Math.random() < 0.5) sparks.burst(f.x, f.top, f.z, { count: 4, color: 0xffd9a0, intensity: 3, speed: [1, 2.4], life: [0.2, 0.45], up: 0.4, width: 0.012 });
+      }
+    } else if (f.kind === 'o2') {
+      light.add(f.x, f.z, f.w, f.d, AIR, f.k * (0.8 + 0.2 * Math.sin(this.time * 1.6)));
+      if (due) {
+        f.t = 0.09;
+        // Out of the side it is this vent's turn for, low over the deck.
+        const side = Math.floor(Math.random() * 4);
+        const sx = side === 0 ? 1 : side === 1 ? -1 : 0;
+        const sz = side === 2 ? 1 : side === 3 ? -1 : 0;
+        smoke.puff(f.x + sx * f.w * 0.5 + (sx ? 0 : rnd(f.w * 0.6)), 0.3, f.z + sz * f.d * 0.5 + (sz ? 0 : rnd(f.d * 0.6)), { color: VAPOUR, alpha: 0.3, size: [0.2, 1.3], life: [1.4, 2.4], vx: sx * 1.3, vy: 0.22, vz: sz * 1.3, jitter: 0.12 });
+      }
+    } else if (due) {
+      f.t = 0.16 + Math.random() * 0.12;
+      const x = f.x + f.w * 0.38;
+      const z = f.z - f.d * 0.31;
+      smoke.puff(x, f.top + 0.05, z, { color: EXHAUST, alpha: 0.42, size: [0.16, 0.95], life: [1.1, 1.9], vx: 0.25, vy: 1.1, jitter: 0.1 });
+      if (Math.random() < 0.12) sparks.burst(x, f.top, z, { count: 5, color: EMBER, intensity: 3.5, speed: [0.8, 2], life: [0.3, 0.7], up: 0.9, width: 0.013 });
     }
-  }
-
-  /** Flames licking up off a burning generator, with smoke above. */
-  private flames(f: MachineFx, dt: number): void {
-    if (dt <= 0) return;
-    f.flameT -= dt;
-    if (f.flameT > 0) return;
-    f.flameT = 0.05;
-    const jx = f.x + (Math.random() - 0.5) * f.w * 0.7;
-    const jz = f.z + (Math.random() - 0.5) * f.d * 0.7;
-    this.particles.burst(jx, f.top * 0.5, jz, { count: 3, color: Math.random() < 0.3 ? FLAME_HOT : FLAME, intensity: 3, speed: [0.2, 0.7], life: [0.3, 0.6], size: [0.12, 0.26], lift: 4, drag: 1 });
-    if (Math.random() < 0.35) this.particles.burst(jx, f.top * 0.9, jz, { count: 2, color: SMOKE, intensity: 0.5, speed: [0.2, 0.5], life: [1.2, 2], size: [0.3, 0.55], lift: 3.5, drag: 0.6 });
   }
 
   private updatePops(dt: number): void {

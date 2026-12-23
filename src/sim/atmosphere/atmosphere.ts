@@ -258,14 +258,23 @@ export class AtmosphereSystem {
       this.gas.delete(id);
       this.ventReady.delete(id);
     }
+    // A door that shut pushes the air in its doorway back into the rooms beside it: opening and
+    // closing doors must not use air up.
+    const { grid, roomId } = this.rooms;
+    const kept = new Map<number, number>();
+    for (const [id, r] of diff.removedRooms) {
+      let shut = 0;
+      for (const t of r.tiles) if (grid.kinds[t] === TileKind.Door && roomId[t] === NO_ROOM) shut++;
+      kept.set(id, r.size - shut);
+    }
     for (const c of diff.created) {
       let o2 = 0;
       let other = 0;
       for (const o of c.origins) {
         const g = old.get(o.oldId);
-        const r = diff.removedRooms.get(o.oldId);
-        if (!g || !r || r.size === 0) continue;
-        const f = o.overlap / r.size;
+        const size = kept.get(o.oldId) ?? 0;
+        if (!g || size === 0) continue;
+        const f = o.overlap / size;
         o2 += g.o2 * f;
         other += g.other * f;
       }

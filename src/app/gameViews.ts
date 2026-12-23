@@ -45,6 +45,7 @@ export interface ViewOptions {
   dispatch(cmd: Command): void;
   onMenu(): void;
   onWipe(): void;
+  onScene(id: string): void;
 }
 
 export class GameViews {
@@ -117,7 +118,7 @@ export class GameViews {
     research.onClose = () => uiActions.tap('research');
     const coreHolo = new CoreHolo(game, view.flyers, view.ctx.labelAnchor(view.station.core));
     const storyHud = new StoryHud(game, view, uiLayer, research);
-    const debug = (this.debug = new DebugPanel(game, view.rig, opts.onWipe));
+    const debug = (this.debug = new DebugPanel(game, view.rig, opts.onWipe, opts.onScene));
     const knobs = {
       get pixelRatio(): number {
         return settings.current.graphics.pixelRatioCap;

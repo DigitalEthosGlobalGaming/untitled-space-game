@@ -94,10 +94,12 @@ describe('bus sliders in dB (T107)', () => {
     expect(busDbToGain(-6)).toBeCloseTo(0.501, 2);
     expect(busDbToGain(BUS_DB_MIN)).toBe(0);
     expect(busDbToGain(-100)).toBe(0);
+    // Howler ignores a gain above 1, so the top of every slider has to stay at or below it.
+    expect(busDbToGain(BUS_DB_MAX)).toBeLessThanOrEqual(1);
     expect(busDbToGain(100)).toBeCloseTo(dbToGain(BUS_DB_MAX));
     expect(clampBusDb(Number.NaN)).toBe(BUS_DB_MIN);
     expect(formatDb(-12)).toBe('−12 dB');
-    expect(formatDb(3)).toBe('+3 dB');
+    expect(formatDb(3)).toBe('0 dB');
     expect(formatDb(0)).toBe('0 dB');
     expect(formatDb(BUS_DB_MIN)).toBe('off');
   });
@@ -146,7 +148,7 @@ describe('station sound rules (T107)', () => {
 
   it('station events have sounds', () => {
     expect(cueFor('atmo.breach', { room: 1, tile: 0, x: 1, z: 2, pressure: 1 })?.sound).toBe('airBreach');
-    expect(cueFor('generator.fire', { eid: 1, x: 0, z: 0, cause: 'overload', seconds: 10 })?.sound).toBe('generatorFire');
+    expect(cueFor('fire.started', { eid: 1, x: 0, z: 0, cause: 'overload' })?.sound).toBe('generatorFire');
     expect(cueFor('smelter.smelted', { eid: 1, item: 'scrap_plate', outputs: [], x: 0, z: 0 })?.sound).toBe('smelted');
   });
 });

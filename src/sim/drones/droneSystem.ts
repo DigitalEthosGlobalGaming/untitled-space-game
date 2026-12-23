@@ -46,6 +46,7 @@ import type { Sim } from '../world';
 import { Drone, newMind, type DroneActivity, type DroneMind, type DroneTask } from './drone';
 import type { DroneTuning } from './tuning';
 import { utilityScore } from './utility';
+import type { FireSystem } from '../fire/fire';
 
 declare module '../../core/events' {
   interface SimEventMap {
@@ -81,6 +82,7 @@ export interface DroneSystemOptions {
   logistics: Logistics;
   construction: Construction;
   power: PowerGrid;
+  fire: FireSystem;
   coreEid: () => number;
   tuning: DroneTuning;
   /** Other items the Core's input requests on top of drone orders (e.g. the active research). */
@@ -107,6 +109,9 @@ interface Candidate {
   start: () => void;
 }
 
+/** Hauling and charging need contact: the next tile, diagonals included, whatever the arms' reach. */
+export const CONTACT_REACH = 1;
+
 export class DroneSystem {
   readonly tuning: DroneTuning;
   /** Queued drone fabrications at the Core. */
@@ -116,6 +121,7 @@ export class DroneSystem {
   private readonly logistics: Logistics;
   private readonly construction: Construction;
   private readonly power: PowerGrid;
+  private readonly fire: FireSystem;
   private readonly coreEid: () => number;
   private readonly coreRequests: () => Readonly<Record<string, number>>;
   private pf: Pathfinder | null = null;
@@ -132,6 +138,7 @@ export class DroneSystem {
     this.logistics = o.logistics;
     this.construction = o.construction;
     this.power = o.power;
+    this.fire = o.fire;
     this.coreEid = o.coreEid;
     this.tuning = o.tuning;
     this.coreRequests = o.coreRequests ?? (() => ({}));
@@ -284,16 +291,15 @@ export class DroneSystem {
   }
 
   /**
-   * Best walkable tile within `reach` (Chebyshev, so diagonals count) of a footprint, nearest to
+   * Best walkable tile within `r` (default: the arms' reach; Chebyshev, so diagonals count) of a footprint, nearest to
    * `from` and in the same walkable component. -1 if none.
    */
-  standTile(fp: Footprint, from: number, excludeFootprint = true): number {
+  standTile(fp: Footprint, from: number, excludeFootprint = true, r = this.reach): number {
     this.ensurePathing();
     const pf = this.pf!;
     pf.sync();
     const walk = pf.walk.get(0);
     const g = this.grid;
-    const r = this.reach;
     const fx = from >= 0 ? g.xOf(from) : 0;
     const fy = from >= 0 ? g.yOf(from) : 0;
     let best = -1;
@@ -341,7 +347,7 @@ export class DroneSystem {
   private standFor(eid: number, from: number): number {
     const fp = this.footprintOf(eid);
     if (!fp) return -1;
-    return this.standTile(fp, from, !hasComponent(this.sim.world, eid, Pile));
+    return this.standTile(fp, from, !hasComponent(this.sim.world, eid, Pile), CONTACT_REACH);
   }
 
   /**
@@ -414,11 +420,10 @@ export class DroneSystem {
    * Can a drone get within reach of `fp` (now, or once the floor blueprints it chains from are
    * built)? A component lookup per tile in reach: no path searches.
    */
-  canReach(fp: Footprint, excludeFootprint = true): boolean {
+  canReach(fp: Footprint, excludeFootprint = true, r = this.reach): boolean {
     const { comps, pending } = this.reachInfo();
     const pf = this.pf!;
     const g = this.grid;
-    const r = this.reach;
     for (let y = fp.y - r; y < fp.y + fp.h + r; y++)
       for (let x = fp.x - r; x < fp.x + fp.w + r; x++) {
         if (!g.inBounds(x, y)) continue;
@@ -433,10 +438,12 @@ export class DroneSystem {
   siteStatus(site: number): SiteStatus {
     const c = this.construction;
     if (c.isPaused(site)) return 'paused';
-    if (!this.canReach(c.siteFootprint(site))) return 'unreachable';
-    if (c.siteReady(site)) return 'building';
     const input = getBox(this.sim.world, site, 'input');
-    return input && !inputSatisfied(input) ? 'waitingMaterials' : 'waitingConnection';
+    const waiting = !!input && !inputSatisfied(input);
+    // Materials have to be carried right up to it.
+    if (!this.canReach(c.siteFootprint(site), true, waiting ? CONTACT_REACH : this.reach)) return 'unreachable';
+    if (c.siteReady(site)) return 'building';
+    return waiting ? 'waitingMaterials' : 'waitingConnection';
   }
 
   /** A deconstruction mark no drone can get within reach of. */
@@ -540,15 +547,15 @@ export class DroneSystem {
   }
 
   /** Walk to a stand tile in reach of `fp` (computed once per task stage). */
-  private goTo(eid: number, m: DroneMind, fp: Footprint, exclude: boolean, walk: Uint8Array): 'arrived' | 'moving' | 'waiting' | 'failed' {
+  private goTo(eid: number, m: DroneMind, fp: Footprint, exclude: boolean, walk: Uint8Array, reach = this.reach): 'arrived' | 'moving' | 'waiting' | 'failed' {
     if (!m.nav || walk[m.nav.goal] !== 1) {
-      const s = this.standTile(fp, this.tileOf(eid), exclude);
+      const s = this.standTile(fp, this.tileOf(eid), exclude, reach);
       if (s < 0) return 'failed';
       m.nav = { goal: s, path: null, idx: 0, pending: true, failed: false };
       this.requestPath(eid, m);
     }
     const r = this.navigate(eid, m, walk);
-    if (r === 'arrived' && this.reachDist(this.tileOf(eid), fp) > this.reach) {
+    if (r === 'arrived' && this.reachDist(this.tileOf(eid), fp) > reach) {
       m.nav = null; // pushed out of reach (unstuck): pick a new stand tile
       return 'moving';
     }
@@ -635,6 +642,9 @@ export class DroneSystem {
         return this.runBuild(eid, m, t, walk);
       case 'repair':
         return this.runRepair(eid, m, t, walk);
+      case 'mend':
+      case 'douse':
+        return this.runFireWork(eid, m, t, walk);
       case 'deconstruct':
         return this.runDeconstruct(eid, m, t, walk);
       case 'recharge':
@@ -651,7 +661,7 @@ export class DroneSystem {
       this.logistics.cancel(job.id);
       return this.endTask(eid, m);
     }
-    const r = this.goTo(eid, m, fp, !hasComponent(this.sim.world, target, Pile), walk);
+    const r = this.goTo(eid, m, fp, !hasComponent(this.sim.world, target, Pile), walk, CONTACT_REACH);
     if (r === 'failed') {
       this.avoid(m, `e:${target}`);
       this.logistics.cancel(job.id);
@@ -720,6 +730,27 @@ export class DroneSystem {
     if (g.integrity[t.tile]! >= max) this.endTask(eid, m);
   }
 
+  /** Put out a fire, or repair what one damaged. */
+  private runFireWork(eid: number, m: DroneMind, t: Extract<DroneTask, { kind: 'mend' | 'douse' }>, walk: Uint8Array): void {
+    const fp = this.grid.getBuilding(t.building);
+    const douse = t.kind === 'douse';
+    // Done, gone, or (while repairing) alight again.
+    if (!fp || (douse ? !this.fire.isBurning(t.building) : this.fire.isBurning(t.building) || this.fire.condition(t.building) >= 1)) return this.endTask(eid, m);
+    if (t.phase === 'go') {
+      const r = this.goTo(eid, m, fp, true, walk);
+      if (r === 'failed') {
+        this.avoid(m, `f:${t.building}`);
+        return this.endTask(eid, m);
+      }
+      if (r === 'arrived') t.phase = 'work';
+      return;
+    }
+    if (!this.inReach(eid, fp, m, t)) return;
+    if (!this.work(eid, m, douse ? 'douse' : 'repair', this.stat(douse ? 'workDrain' : 'repairDrain'), fp)) return;
+    const done = douse ? this.fire.douse(t.building, this.stat('douseRate') * this.dt) : this.fire.repair(t.building, this.stat('repairRate') * this.dt);
+    if (done) this.endTask(eid, m);
+  }
+
   private runDeconstruct(eid: number, m: DroneMind, t: Extract<DroneTask, { kind: 'deconstruct' }>, walk: Uint8Array): void {
     const c = this.construction;
     if (!c.isTargetValid(t.target)) return this.endTask(eid, m);
@@ -746,7 +777,7 @@ export class DroneSystem {
     const fp = this.grid.getBuilding(t.charger);
     if (!fp || !exists(this.sim.world, t.charger)) return this.endTask(eid, m);
     if (t.phase === 'go') {
-      const r = this.goTo(eid, m, fp, true, walk);
+      const r = this.goTo(eid, m, fp, true, walk, CONTACT_REACH);
       if (r === 'failed') {
         this.avoid(m, `e:${t.charger}`);
         return this.endTask(eid, m);
@@ -754,7 +785,7 @@ export class DroneSystem {
       if (r === 'arrived') t.phase = 'wait';
       else return;
     }
-    if (this.reachDist(this.tileOf(eid), fp) > this.reach) {
+    if (this.reachDist(this.tileOf(eid), fp) > CONTACT_REACH) {
       if (t.phase === 'charge') this.charging.set(t.charger, (this.charging.get(t.charger) ?? 1) - 1);
       t.phase = 'go';
       m.nav = null;
@@ -791,7 +822,7 @@ export class DroneSystem {
   }
 
   /** Spend work energy; false (and idle) with a flat battery. */
-  private work(eid: number, m: DroneMind, activity: 'build' | 'repair' | 'deconstruct', drainPerSec: number, fp: Footprint): boolean {
+  private work(eid: number, m: DroneMind, activity: 'build' | 'douse' | 'repair' | 'deconstruct', drainPerSec: number, fp: Footprint): boolean {
     const st = this.station();
     m.wx = st.originX + fp.x + fp.w / 2;
     m.wy = st.originZ + fp.y + fp.h / 2;
@@ -850,7 +881,11 @@ export class DroneSystem {
         }
         topUp = true;
       } else {
-        if (frac >= t.lowBattery) return;
+        if (frac >= t.lowBattery) {
+          // Work that keeps is dropped for a fire; a haul is finished first.
+          const k = m.task.kind;
+          if ((k !== 'build' && k !== 'repair' && k !== 'mend' && k !== 'deconstruct') || !this.fireNeedsMe(eid, m)) return;
+        }
         this.abortTask(eid, m);
         if (m.task) return;
       }
@@ -875,6 +910,20 @@ export class DroneSystem {
     const g = this.grid;
     const tileX = (i: number) => st.tileCenterX(g.xOf(i));
     const tileZ = (i: number) => st.tileCenterZ(g.yOf(i));
+
+    // Put out fires, a few drones to each.
+    const burning = this.fire.burning();
+    if (burning.length > 0) {
+      const crew = this.fireCrews(eid);
+      this.nearestBuilding(burning, m, here, x, y, (b) => (crew.get(b) ?? 0) < this.fire.tuning.dronesPerFire, (b, d, stand) =>
+        offer(utilityScore(t, 'douse', d), () => this.begin(eid, m, { kind: 'douse', building: b, phase: 'go' }, stand)),
+      );
+    }
+
+    // Repair what fire damaged.
+    this.nearestBuilding(this.fire.damaged(), m, here, x, y, (b) => !claims.has(`m:${b}`), (b, d, stand) =>
+      offer(utilityScore(t, 'repair', d), () => this.begin(eid, m, { kind: 'mend', building: b, phase: 'go' }, stand)),
+    );
 
     // Repair damaged hull.
     this.nearest(
@@ -965,6 +1014,44 @@ export class DroneSystem {
     return false;
   }
 
+  /** `nearest` over buildings a drone can stand beside. */
+  private nearestBuilding(eids: readonly number[], m: DroneMind, here: number, x: number, y: number, free: (b: number) => boolean, accept: (b: number, d: number, stand: number) => void): void {
+    const pos = store(this.sim.world, Position);
+    this.nearest(
+      eids,
+      (b) => hypot(pos.x[b]! - x, pos.y[b]! - y),
+      (b) => {
+        const fp = this.grid.getBuilding(b);
+        if (!fp || !free(b) || this.avoided(m, `f:${b}`)) return null;
+        const stand = this.standTile(fp, here);
+        return stand < 0 ? null : { goal: stand };
+      },
+      accept,
+    );
+  }
+
+  /** How many other drones are on each fire. */
+  private fireCrews(except: number): Map<number, number> {
+    const out = new Map<number, number>();
+    for (const d of this.drones()) {
+      const t = d === except ? null : this.mind(d)?.task;
+      if (t?.kind === 'douse') out.set(t.building, (out.get(t.building) ?? 0) + 1);
+    }
+    return out;
+  }
+
+  /** A fire this drone could reach still wants hands. */
+  private fireNeedsMe(eid: number, m: DroneMind): boolean {
+    const burning = this.fire.burning();
+    if (burning.length === 0) return false;
+    const crew = this.fireCrews(eid);
+    const here = this.tileOf(eid);
+    return burning.some((b) => {
+      const fp = this.grid.getBuilding(b);
+      return !!fp && (crew.get(b) ?? 0) < this.fire.tuning.dronesPerFire && !this.avoided(m, `f:${b}`) && this.standTile(fp, here) >= 0;
+    });
+  }
+
   /** Visit candidates nearest-first; the first that passes `check` is offered. */
   private nearest<T>(
     items: readonly T[],
@@ -1003,6 +1090,7 @@ export class DroneSystem {
       if (!t) continue;
       if (t.kind === 'build') out.add(`s:${t.site}`);
       else if (t.kind === 'repair') out.add(`r:${t.tile}`);
+      else if (t.kind === 'mend') out.add(`m:${t.building}`);
       else if (t.kind === 'deconstruct') out.add(deconKey(t.target));
     }
     return out;
@@ -1017,7 +1105,7 @@ export class DroneSystem {
     for (const c of this.chargers()) {
       if (this.avoided(m, `e:${c}`) || this.chargerSlots(c) <= 0) continue;
       const fp = this.grid.getBuilding(c)!;
-      const stand = this.standTile(fp, here);
+      const stand = this.standTile(fp, here, true, CONTACT_REACH);
       if (stand < 0) continue;
       const use = this.chargerUse(c);
       const wait = Math.max(0, use.charging + use.queued - use.slots + 1);

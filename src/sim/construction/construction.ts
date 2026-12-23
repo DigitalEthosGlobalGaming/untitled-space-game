@@ -192,6 +192,9 @@ export class Construction {
     this.startArea = o.startArea ? { ...o.startArea } : null;
   }
 
+  /** Debug cheat ('debug.freeBuild'): what is placed is finished at once, at no cost. Not saved. */
+  free = false;
+
   private get grid(): TileGrid {
     return this.station().grid;
   }
@@ -390,26 +393,42 @@ export class Construction {
   place(defId: string, tx: number, ty: number): string | undefined {
     const check = this.canPlace(defId, tx, ty);
     if (!check.ok) return check.reason ?? 'invalid';
-    this.createSite(defId, tx, ty);
+    this.finishFree([this.createSite(defId, tx, ty)]);
     return undefined;
   }
 
   /** Place many (order-independent). Returns how many were placed. */
   placeMany(defId: string, tiles: readonly (readonly [number, number])[]): number {
     let left = tiles.slice();
-    let placed = 0;
+    const sites: number[] = [];
     for (;;) {
       const next: (readonly [number, number])[] = [];
       for (const [x, y] of left) {
         if (this.canPlace(defId, x, y).ok) {
-          this.createSite(defId, x, y);
-          placed++;
+          sites.push(this.createSite(defId, x, y));
         } else next.push([x, y]);
       }
       if (next.length === left.length) break;
       left = next;
     }
-    return placed;
+    this.finishFree(sites);
+    return sites.length;
+  }
+
+  /** Free building: fill and finish these sites. One that can't stand yet (no neighbour) stays a filled blueprint. */
+  private finishFree(sites: readonly number[]): void {
+    if (!this.free) return;
+    for (const eid of sites) {
+      const input = getBox(this.sim.world, eid, 'input');
+      if (input) for (const [item, qty] of Object.entries(input.caps ?? {})) input.items[item] = qty;
+    }
+    // Platforms may lean on one another, in any order.
+    let left = sites;
+    for (;;) {
+      const next = left.filter((eid) => !this.completeSite(eid) && exists(this.sim.world, eid));
+      if (next.length === 0 || next.length === left.length) return;
+      left = next;
+    }
   }
 
   private createSite(defId: string, tx: number, ty: number): number {

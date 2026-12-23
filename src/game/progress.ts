@@ -29,6 +29,9 @@ export interface ProgressState {
   lastTestTick: number;
 }
 
+/** Highest level the debug control sets (the Core's look settles before it). */
+export const MAX_DEBUG_LEVEL = 12;
+
 export class GameProgress {
   readonly quotas: QuotaSystem;
   readonly timeline: UnlockTimeline;
@@ -102,6 +105,14 @@ export class GameProgress {
     const g = this.game;
     if (lost > 0) g.sim.events.emit('inventory.overflow', { eid: g.coreEid, x: g.coreX, z: g.coreZ, lost: [{ item: job.item, qty: lost }] });
     if (job.from >= 0 && job.fromBox === 'output') this.quotas.onDelivered(job.from, job.item, qty, job.to === g.coreEid);
+  }
+
+  /** Debug ('debug.setLevel'): jump to a station level. Quotas are not touched. */
+  setLevel(level: number): void {
+    const next = Math.max(1, Math.min(MAX_DEBUG_LEVEL, Math.round(level)));
+    const up = next > this.lvl;
+    this.lvl = next;
+    if (up) this.game.sim.events.emit('station.levelUp', { level: next });
   }
 
   private reward(def: QuotaDef): void {
