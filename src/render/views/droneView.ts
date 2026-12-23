@@ -1,5 +1,6 @@
 /**
- * Ground drones: a small rover per drone, interpolated between sim ticks, facing its heading.
+ * Ground drones: a small robot per drone, interpolated between sim ticks, facing its heading. It
+ * floats a hand's breadth over the floor on its thrusters and leans into its way.
  * Shows what it carries (item icon), a work beam + sparks while building / repairing /
  * deconstructing, a charging glow, and a blinking red light when its battery is low.
  * A drone pushed by a venting breach (T102; `skid`, set by AirView) leans into the push; its
@@ -17,7 +18,12 @@ import { glowTexture } from '../effects/flashes';
 import { itemIconTexture } from '../itemIcons';
 import { lerpAngle } from './debrisView';
 
-const FALLBACK_MODEL = 'kenney/space-kit/models/rover.glb';
+const FALLBACK_MODEL = 'models/robots/drone.glb';
+/** Height it floats at, how far that swings, and its forward lean while moving (radians). */
+const HOVER = { y: 0.09, swing: 0.02, lean: 0.2 };
+/** Middle of the status light and of the cargo icon. */
+const LIGHT_Y = 0.66;
+const CARGO_Y = 0.98;
 
 /** Drone counter highlight: a soft outline (kept under 1 so it doesn't bloom over the drone). */
 const HIGHLIGHT = new THREE.Color(0.3, 0.72, 0.9);
@@ -33,7 +39,7 @@ interface DroneObj {
   glow: THREE.Sprite;
   beam: THREE.Line;
   yaw: number;
-  /** Eased 0..1 walk-bob amplitude (the sim's 'move' flag flickers for a tick at waypoints). */
+  /** Eased 0..1 amount of moving (the sim's 'move' flag flickers for a tick at waypoints). */
   bob: number;
   sparkT: number;
   /** Eased lean (radians about x / z) while skidding. */
@@ -74,7 +80,7 @@ export class DroneView {
     }
     const list = this.highlightList;
     list.length = 0;
-    for (const p of this.poses.values()) list.push({ x: p.x, z: p.z, w: 0.68, d: 0.68, height: 0.55, color: HIGHLIGHT });
+    for (const p of this.poses.values()) list.push({ x: p.x, z: p.z, w: 0.68, d: 0.68, height: 0.75, color: HIGHLIGHT });
     this.highlight.set(list);
     this.highlight.update(dt);
   }
@@ -87,16 +93,17 @@ export class DroneView {
   private make(): DroneObj {
     const root = new THREE.Group();
     const body = normalizedClone(this.model ?? placeholderRoot(0x9fb3c8), { size: 0.55 });
+    body.rotation.order = 'YXZ'; // heading first, then the lean along it
     body.traverse((o) => (o.castShadow = true));
     const cargo = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
     cargo.scale.setScalar(0.38);
-    cargo.position.y = 0.75;
+    cargo.position.y = CARGO_Y;
     cargo.visible = false;
     const light = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }),
     );
     light.scale.setScalar(0.32);
-    light.position.y = 0.48;
+    light.position.y = LIGHT_Y;
     const glow = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }),
     );
@@ -143,9 +150,9 @@ export class DroneView {
       pose.z = z;
       this.poses.set(eid, pose);
       o.bob += ((m?.activity === 'move' ? 1 : 0) - o.bob) * (1 - Math.exp(-10 * dt));
-      o.root.position.set(x, o.bob * Math.abs(Math.sin(this.time * 18 + eid)) * 0.03, z);
+      o.root.position.set(x, HOVER.y + HOVER.swing * Math.sin(this.time * 3.1 + eid), z);
       o.root.scale.setScalar(Math.min(1, o.root.scale.x + dt * 4));
-      // Skid: the top leans with the push (wheels dragged behind), with a little shudder.
+      // Skid: it leans with the push, with a little shudder.
       const sk = this.skid.get(eid);
       const shudder = sk ? 1 + 0.25 * Math.sin(this.time * 41 + eid) : 0;
       const wantX = sk ? sk.z * 0.38 * sk.k * shudder : 0;
@@ -155,7 +162,7 @@ export class DroneView {
       o.leanZ += (wantZ - o.leanZ) * ease;
       o.root.rotation.set(o.leanX, 0, o.leanZ);
       o.yaw = lerpAngle(o.yaw, m?.heading ?? o.yaw, 1 - Math.exp(-12 * dt));
-      o.body.rotation.y = o.yaw;
+      o.body.rotation.set(o.bob * HOVER.lean, o.yaw, 0);
 
       // Cargo icon.
       const carry = m?.carry;
@@ -166,7 +173,7 @@ export class DroneView {
         mat.needsUpdate = true;
         o.cargoItem = carry.item;
       }
-      if (carry) o.cargo.position.y = 0.75 + Math.sin(this.time * 4 + eid) * 0.04;
+      if (carry) o.cargo.position.y = CARGO_Y + Math.sin(this.time * 4 + eid) * 0.04;
 
       // Status light: cyan ok, amber charging, red blink when low/flat.
       const frac = (bat.capacity[eid] ?? 0) > 0 ? bat.charge[eid]! / bat.capacity[eid]! : 0;
@@ -195,7 +202,7 @@ export class DroneView {
       if (working && m) {
         const col = WORK_COLORS[act];
         const attr = o.beam.geometry.attributes.position as THREE.BufferAttribute;
-        attr.setXYZ(0, x, 0.42, z);
+        attr.setXYZ(0, x, 0.32, z);
         attr.setXYZ(1, m.wx, 0.25 + 0.1 * Math.sin(this.time * 20), m.wy);
         attr.needsUpdate = true;
         const bm = o.beam.material as THREE.LineBasicMaterial;

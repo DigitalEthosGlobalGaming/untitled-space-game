@@ -24,8 +24,9 @@ bun run test     # tests
 ## Layout
 
 - `src/main.ts` — entry point (starts the app shell)
-- `public/assets/kenney/<pack>/` — Kenney CC0 asset packs (GLB models + License.txt), served at `/assets/kenney/...`
-- `.claude/skills/` — project-level Claude Code skills (game-feel, game-ai, camera-systems, ai-behavior-trees-utility-ai, audio-design, game-ui-ux, game-visuals, shader-programming) from [awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills)
+- `public/assets/models/<folder>/` — the game's own models, built by `bun run models`. A def names one as `models/<folder>/<name>.glb`
+- `tools/models/` — recipes for all our own low-poly models (station, buildings, robots, items, salvage). `bun run models` writes them to `public/assets/models/<folder>/` with a contact sheet, `Preview.png`, next to it; each file also holds two coarser levels of detail, made automatically, for zooming out. `bun run models:view` opens a dev-only viewer (http://localhost:5190) that shows them beside a station with the game's renderer and reloads when a recipe is saved. How to make one: `.claude/skills/game-models/SKILL.md`.
+- `.claude/skills/` — project-level Claude Code skills (game-feel, game-ai, camera-systems, ai-behavior-trees-utility-ai, audio-design, game-ui-ux, game-visuals, shader-programming) from [awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills), and our own game-models
 
 ## Architecture
 

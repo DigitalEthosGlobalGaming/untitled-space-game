@@ -60,6 +60,21 @@ describe('content registry', () => {
   });
 });
 
+describe('model paths', () => {
+  it('every model named by a building, robot, item or debris def is a file under public/assets', () => {
+    const onDisk = new Set(Object.keys(import.meta.glob('../../public/assets/**/*.glb')).map((k) => k.replace('../../public/assets/', '')));
+    const { registry } = loadBaseContent();
+    const named = [
+      ...registry.buildings.all().map((d) => d.model),
+      ...registry.robots.all().map((d) => d.model),
+      ...registry.items.all().map((d) => d.model),
+      ...registry.debris.all().flatMap((d) => d.models ?? []),
+    ].filter((p) => p !== undefined);
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.filter((p) => !onDisk.has(p))).toEqual([]);
+  });
+});
+
 describe('base tier loot', () => {
   it('only drops scrap, wire, gear, circuit and data (raw materials are a later tier)', () => {
     const { registry } = loadBaseContent();

@@ -128,10 +128,11 @@ export class InstancedSet {
     const old = this.meshes;
     const n = this.slots.count;
     this.meshes = this.parts.map((p, k) => {
-      const mesh = new THREE.InstancedMesh(p.geometry, p.material, capacity);
+      const prev = old[k];
+      // The old mesh may show another level of detail.
+      const mesh = new THREE.InstancedMesh(prev?.geometry ?? p.geometry, p.material, capacity);
       mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      const prev = old[k];
       if (prev) {
         mesh.instanceMatrix.array.set(prev.instanceMatrix.array.subarray(0, n * 16));
         mesh.instanceColor.array.set(prev.instanceColor!.array.subarray(0, n * 3));

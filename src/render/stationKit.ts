@@ -1,50 +1,80 @@
 /**
- * Station look: which Kenney Space Station Kit models draw floors, walls and doors, the wall
- * dimensions every piece is fitted to, and per-surface tones. Render config only (models are
- * measured at load and fitted to the 1-unit tile; nothing here is a guessed scale).
+ * Station look: which models draw floors, walls, doors and collectors, where their parts go, and
+ * per-surface tones. Render config only. The recipes (tools/models/station.ts) build these models at
+ * their real size, so apart from floors nothing is stretched to fit.
  */
 
-const KIT = 'kenney/space-station-kit/models';
+const DIR = 'models/station';
 
-/** One floor model for every platform tile (variants looked patchy). */
-export const FLOOR_MODEL = `${KIT}/floor.glb`;
+/** One floor model for every platform tile. */
+export const FLOOR_MODEL = `${DIR}/platform.glb`;
 
-/** Wall segment model: a 1-long run along X; stretched to the segment length, height and thickness. */
-export const WALL_MODEL = `${KIT}/wall.glb`;
+/**
+ * Wall pieces: a full tile run along X (now and then one with an upright), the square column of a
+ * junction, and one arm to a neighbour.
+ */
+export const WALL_MODEL = `${DIR}/wall.glb`;
+export const WALL_RIB_MODEL = `${DIR}/wall-rib.glb`;
+export const WALL_CORNER_MODEL = `${DIR}/wall-corner.glb`;
+export const WALL_ARM_MODEL = `${DIR}/wall-arm.glb`;
 /**
  * Doors: no lintel or roof over the opening (it hid the door from the top-down camera), just two
- * low side jambs (the wall model, narrowed) and the sliding panel between them.
+ * low side jambs and the sliding panel between them. Airlocks have deeper, rounded jambs.
  */
-export const DOOR_PANEL_MODEL = `${KIT}/door-double.glb`;
+export const DOOR_JAMB_MODEL = `${DIR}/door-jamb.glb`;
+export const DOOR_PANEL_MODEL = `${DIR}/door-panel.glb`;
+export const AIRLOCK_JAMB_MODEL = `${DIR}/airlock-jamb.glb`;
+export const AIRLOCK_LEAF_MODEL = `${DIR}/airlock-leaf.glb`;
+/** Everything walls and doors are put together from. */
+export const HULL_MODELS = [WALL_MODEL, WALL_RIB_MODEL, WALL_CORNER_MODEL, WALL_ARM_MODEL, DOOR_JAMB_MODEL, DOOR_PANEL_MODEL, AIRLOCK_JAMB_MODEL, AIRLOCK_LEAF_MODEL] as const;
 
 /** Floor top is at y = 0; floor models are fitted to 1 × FLOOR_THICKNESS × 1 below it. */
 export const FLOOR_THICKNESS = 0.3;
-/** Every wall piece, corner, junction and door frame shares these. */
-export const WALL_HEIGHT = 1.2;
+/** Every wall piece is this thick; junctions are cut up by it (wallSegments). */
 export const WALL_THICKNESS = 0.5;
-/** Door panel: width (along the run), height, thickness; slides this far along the run to open. */
-export const DOOR_PANEL = { width: 0.62, height: 0.86, thickness: 0.1, slide: 0.6 };
-/** Door side jambs: each fills the gap beside the panel; lower than the walls so the opening reads. */
-export const DOOR_JAMB = { width: (1 - DOOR_PANEL.width) / 2, height: 0.95, thickness: WALL_THICKNESS };
+
+/** Every how many tiles a run gets an upright. */
+const RIB_EVERY = 3;
+
+/** The model for a wall segment of this length (see wallSegments), at tile `along` of the axis it runs on. */
+export function wallSegmentModel(length: number, along = 1): (typeof HULL_MODELS)[number] {
+  if (length === 1) return along % RIB_EVERY === 0 ? WALL_RIB_MODEL : WALL_MODEL;
+  return length === WALL_THICKNESS ? WALL_CORNER_MODEL : WALL_ARM_MODEL;
+}
+
+/** Jambs: distance of each one's middle from the door's middle, along the run. */
+export const DOOR_JAMB_OFFSET = 0.405;
+/** How far a panel slides along the run to open. */
+export const DOOR_SLIDE = 0.6;
 /** Door open/close speed (fraction per second). */
 export const DOOR_SPEED = 4;
 /**
- * Airlocks (T103): the door's jambs in an amber-trimmed tone, two thinner panels (inner and outer
- * leaf, `offset` from the wall centre line, never both open) and a cycle light over the opening.
+ * Airlocks (T103): rounded, deeper jambs, two thinner panels (inner and outer leaf, `offset` from the
+ * wall centre line, never both open) and a cycle light over the opening.
  */
-export const AIRLOCK = { panelThickness: 0.07, offset: 0.17, lightY: 1.05, lightSize: 0.55 };
+export const AIRLOCK = { offset: 0.2, lightY: 1.05, lightSize: 0.55 };
 
-/** Linear multipliers on the kit's colormap so surfaces read apart from the top-down camera. */
+/**
+ * The collector: a base with an arm that turns on it. `pivot` is where the arm stands and `tip` its
+ * emitter, from there (arm facing +Z); both match the recipes. `rest` is the arm's idle direction, over
+ * the bin, and `sweep` how far it swings either side of that (radians).
+ */
+export const COLLECTOR = {
+  base: 'models/buildings/collector-base.glb',
+  arm: 'models/buildings/collector-arm.glb',
+  pivot: [0.13, 0.2, -0.13],
+  tip: [0, 0.44, 0.29],
+  rest: -0.6,
+  sweep: 0.7,
+} as const;
+
+/** Linear multipliers on the models' own colours. */
 export const TONES = {
-  floor: [0.42, 0.47, 0.55],
-  wall: [1.05, 1.0, 0.94],
-  doorFrame: [0.75, 0.78, 0.84],
-  /** Door panel: closed amber, open cyan-green (> 1 so it catches the bloom a little). */
-  doorClosed: [1.7, 1.05, 0.35],
-  doorOpen: [0.4, 1.6, 1.2],
-  airlock: [1.8, 0.55, 0.3],
-  /** Airlock jambs: darker, warm (amber trim) so an airlock reads apart from a door. */
-  airlockFrame: [1.15, 0.72, 0.3],
+  floor: [0.46, 0.49, 0.56],
+  wall: [1, 1, 1],
+  /** Door panels: their own colours when closed, lit cyan-green as they open. */
+  doorClosed: [1, 1, 1],
+  doorOpen: [0.7, 1.7, 1.4],
   /** Airlock cycle light: amber while cycling, green when ready (HDR: blooms). */
   airlockCycling: [2.6, 1.3, 0.2],
   airlockReady: [0.35, 2.2, 0.8],

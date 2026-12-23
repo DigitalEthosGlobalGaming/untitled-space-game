@@ -20,5 +20,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src", "tools/models/viewer/main.ts", "tools/models/glb.ts", "tools/models/optimize.ts", "tools/models/meshopt.d.ts"]
 }

@@ -157,6 +157,7 @@ export class DebrisView {
     for (const b of this.batches.values()) {
       for (const im of b.meshes) {
         im.count = b.count;
+        if (b.count === 0) continue; // nothing drawn: don't re-upload the buffers of every unused model
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
       }

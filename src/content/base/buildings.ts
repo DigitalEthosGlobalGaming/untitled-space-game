@@ -3,7 +3,7 @@ import { defineBuilding } from '../define';
 export const BUILDINGS = [
   defineBuilding({
     id: 'core',
-    model: 'kenney/space-kit/models/machine_generatorLarge.glb',
+    model: 'models/buildings/core.glb',
     name: 'Core',
     description: 'The indestructible AI core. Catches land in its output; it powers and charges drones.',
     footprint: { w: 2, h: 2 },
@@ -33,7 +33,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'platform',
     group: 'Structure',
-    model: 'kenney/space-station-kit/models/floor.glb',
+    model: 'models/station/platform.glb',
     name: 'Platform',
     description: 'Floor plating. Placed on vacuum next to the station; drones walk on it.',
     tile: 'floor',
@@ -44,7 +44,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'wall',
     group: 'Structure',
-    model: 'kenney/space-station-kit/models/wall.glb',
+    model: 'models/station/wall.glb',
     name: 'Wall',
     description: 'Hull plating. Blocks drones, debris and gas.',
     tile: 'wall',
@@ -55,7 +55,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'door',
     group: 'Structure',
-    model: 'kenney/space-station-kit/models/wall-door.glb',
+    model: 'models/station/door.glb',
     name: 'Door',
     description: 'A hull door. Drones pass through it; gas does not while it is closed.',
     tile: 'door',
@@ -70,7 +70,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'airlock',
     group: 'Structure',
-    model: 'kenney/space-station-kit/models/wall-door.glb',
+    model: 'models/station/airlock.glb',
     name: 'Airlock',
     description: 'A cycling hull door: it never opens to both sides at once, so the room keeps its air. Drones wait while it cycles.',
     tile: 'airlock',
@@ -89,7 +89,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'storage_crate',
     group: 'Storage',
-    model: 'kenney/space-station-kit/models/container.glb',
+    model: 'models/buildings/storage-crate.glb',
     name: 'Storage Crate',
     description: 'Holds one item type. Drones fill it from outputs and from lower-priority storage.',
     buildCost: [
@@ -106,7 +106,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'storage_crate_large',
     group: 'Storage',
-    model: 'kenney/space-station-kit/models/container-wide.glb',
+    model: 'models/buildings/storage-crate-large.glb',
     name: 'Large Storage',
     description: 'A 2×2 crate for one item type.',
     footprint: { w: 2, h: 2 },
@@ -123,7 +123,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'recycler',
     group: 'Storage',
-    model: 'kenney/space-kit/models/machine_barrel.glb',
+    model: 'models/buildings/recycler.glb',
     name: 'Recycler',
     description: 'Breaks down one chosen item type. Drones bring it from anywhere on the station; some of it comes back as scrap.',
     buildCost: [
@@ -146,7 +146,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'collector',
     group: 'Salvage',
-    model: 'kenney/space-kit/models/satelliteDish.glb',
+    model: 'models/buildings/collector.glb',
     name: 'Collector',
     description: 'Automated tractor emitter: while powered, pulls routine debris into its own catch zone and keeps the loot in a small hold for drones to haul away.',
     buildCost: [
@@ -165,7 +165,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'charger',
     group: 'Logistics',
-    model: 'kenney/space-kit/models/machine_wireless.glb',
+    model: 'models/buildings/charger.glb',
     name: 'Charger',
     description: 'Charges one drone at a time from the power grid.',
     buildCost: [
@@ -183,7 +183,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'drone_hub',
     group: 'Logistics',
-    model: 'kenney/space-kit/models/hangar_smallA.glb',
+    model: 'models/buildings/drone-hub.glb',
     name: 'Drone Hub',
     description: 'A docking hangar: charges four drones at once and houses four more drones.',
     footprint: { w: 2, h: 2 },
@@ -204,7 +204,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'fabricator',
     group: 'Production',
-    model: 'kenney/space-station-kit/models/computer-system.glb',
+    model: 'models/buildings/fabricator.glb',
     name: 'Fabricator',
     description: 'Runs one recipe at a time: drones bring the inputs, it makes advanced components while powered.',
     footprint: { w: 2, h: 2 },
@@ -227,7 +227,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'smelter',
     group: 'Production',
-    model: 'kenney/space-kit/models/machine_barrelLarge.glb',
+    model: 'models/buildings/smelter.glb',
     name: 'Smelter',
     description: 'Melts salvaged parts down into raw materials, each by its own chances. Drones bring the input and haul the output.',
     footprint: { w: 2, h: 2 },
@@ -251,7 +251,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'power_node',
     group: 'Power',
-    model: 'kenney/space-kit/models/machine_wirelessCable.glb',
+    model: 'models/buildings/power-node.glb',
     name: 'Power Node',
     buildCost: [
       { item: 'scrap_plate', qty: 1 },
@@ -267,7 +267,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'solar_panel',
     group: 'Power',
-    model: 'kenney/space-kit/models/platform_small.glb',
+    model: 'models/buildings/solar-panel.glb',
     name: 'Solar Panel',
     footprint: { w: 2, h: 2 },
     buildCost: [
@@ -285,7 +285,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'battery',
     group: 'Power',
-    model: 'kenney/space-kit/models/machine_barrel.glb',
+    model: 'models/buildings/battery.glb',
     name: 'Battery',
     buildCost: [
       { item: 'scrap_plate', qty: 2 },
@@ -300,7 +300,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'solar_panel_mk2',
     group: 'Power',
-    model: 'kenney/space-kit/models/platform_large.glb',
+    model: 'models/buildings/solar-panel-mk2.glb',
     name: 'Improved Solar Panel',
     description: 'Fabricated cells on an alloy frame: more than twice the output of a salvaged panel.',
     footprint: { w: 2, h: 2 },
@@ -318,7 +318,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'combustion_generator',
     group: 'Power',
-    model: 'kenney/space-kit/models/machine_generator.glb',
+    model: 'models/buildings/combustion-generator.glb',
     name: 'Combustion Generator',
     description: 'Burns fuel for strong power. Needs air in its room and uses it up; run hard or starved of air, it can catch fire.',
     footprint: { w: 2, h: 2 },
@@ -354,7 +354,7 @@ export const BUILDINGS = [
   defineBuilding({
     id: 'o2_generator',
     group: 'Atmosphere',
-    model: 'kenney/space-kit/models/machine_generator.glb',
+    model: 'models/buildings/o2-generator.glb',
     name: 'O2 Generator',
     placeholder: true,
     footprint: { w: 2, h: 2 },

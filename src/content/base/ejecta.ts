@@ -21,7 +21,7 @@ export const EJECTA_DEBRIS = [
     breakTime: 1,
     value: 4,
     tags: ['ejecta', 'drone'],
-    models: ['kenney/space-kit/models/rover.glb'],
+    models: ['models/robots/drone.glb'],
   }),
   defineDebris({
     id: 'ejected_cargo',
@@ -33,6 +33,6 @@ export const EJECTA_DEBRIS = [
     breakTime: 1,
     value: 2,
     tags: ['ejecta', 'cargo'],
-    models: ['kenney/space-station-kit/models/container.glb'],
+    models: ['models/buildings/storage-crate.glb'],
   }),
 ];

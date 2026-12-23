@@ -15,6 +15,7 @@ import { ItemFlyers } from './effects/itemFlyers';
 import { Particles } from './effects/particles';
 import { Ring } from './effects/rings';
 import { ITEM_COLORS } from './itemIcons';
+import { ModelDetail } from './modelLevels';
 import { RenderContext } from './renderContext';
 import { AirView } from './views/airView';
 import { BuildingsView } from './views/buildingsView';
@@ -115,6 +116,8 @@ export class GameRenderer {
   readonly machines: MachinesView;
   /** Tug flashes, glinting debris (T115, T117). */
   readonly catches: CatchView;
+  /** Level of detail of the models, by zoom. */
+  readonly detail: ModelDetail;
 
   /** Set by the player controller each frame. */
   hoverId: number | null = null;
@@ -202,6 +205,7 @@ export class GameRenderer {
     this.air = new AirView(scene, game, { particles: this.particles, flashes: this.flashes, debris: this.debris, drones: this.drones, station: this.station, rig: this.rig });
     this.machines = new MachinesView(scene, game, { particles: this.particles, flashes: this.flashes, rig: this.rig });
     this.catches = new CatchView(scene, game, { debris: this.debris, particles: this.particles, flashes: this.flashes });
+    this.detail = new ModelDetail(scene);
     this.station.dronePoses = this.drones.poses;
     this.particles.setViewportHeight(window.innerHeight);
     const fit = () => this.particles.setViewportHeight(window.innerHeight);
@@ -230,6 +234,12 @@ export class GameRenderer {
       this.noDraw = false;
     }
     await this.ctx.warmUp();
+    // Draw the other levels of detail once too: that uploads them, so the first zoom out doesn't stall.
+    const { level } = this.detail;
+    for (const l of [0, 1, 2, level] as const) {
+      this.detail.show(l);
+      this.ctx.render(0);
+    }
     this.buildings.setWarm(false);
   }
 
@@ -588,6 +598,7 @@ export class GameRenderer {
 
     this.fitCameraBounds();
     this.rig.update(realDt);
+    this.detail.update(realDt, 1 / this.rig.worldPerPixel(this.ctx.canvas.height));
     this.backdrop.follow(this.rig.camera);
     // Shadows cover what's on screen: centred on the view's ground point, sized by zoom.
     let shadowMoved = false;

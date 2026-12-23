@@ -54,6 +54,8 @@ export interface ItemDef {
    */
   fuel?: number;
   description?: string;
+  /** Render hint (data only): a model path relative to the assets root, drawn where the item lies on the floor. */
+  model?: string;
 }
 
 // ---------------------------------------------------------------- buildings
@@ -234,7 +236,7 @@ export interface DebrisDef {
   restitution?: number;
   /**
    * Render hint (data only, the sim ignores it): model paths relative to the assets root
-   * (e.g. 'kenney/space-kit/models/rock.glb'), one picked per
+   * (e.g. 'models/salvage/rock-a.glb'), one picked per
    * entity. The renderer falls back to a placeholder if empty.
    */
   models?: string[];

@@ -17,7 +17,7 @@ import { CORE_STAGES, coreGlow, coreModels, coreMotes, coreStages, HALO_LEVEL, M
 const GROW_SECONDS = 1.3;
 const HALO_RADIUS = 1.28;
 /** Height parts grow out from. */
-const GROW_PIVOT = 0.9;
+const GROW_PIVOT = 0.6;
 const GLOW = 2.4;
 const METAL = new THREE.Color(0xb9c2cd);
 
@@ -33,8 +33,8 @@ export class CoreGrowth {
   /** The halo turns round the eye; the station view keeps it at the eye's height. */
   readonly halo = new THREE.Group();
 
-  /** Surface as in the kit models, so the added parts match the frame. */
-  private readonly metalMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1 });
+  /** Surface as in our models, so the added parts match the pedestal. */
+  private readonly metalMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
   private readonly glowMat = new THREE.MeshStandardMaterial({ color: 0x0a0f14, emissive: new THREE.Color(0.3, 0.9, 1), emissiveIntensity: GLOW });
   private readonly metal = new THREE.Mesh(new THREE.BufferGeometry(), this.metalMat);
   private readonly lamps = new THREE.Mesh(new THREE.BufferGeometry(), this.glowMat);
@@ -149,7 +149,7 @@ export function bakeStage(parts: readonly CorePart[], models: ReadonlyMap<string
         break;
       }
       case 'box':
-        (p.glow ? glow : metal).push(plain(new THREE.BoxGeometry(...p.size).translate(x, y, z), METAL));
+        (p.glow ? glow : metal).push(plain(new THREE.BoxGeometry(...p.size).rotateY(p.yaw ?? 0).translate(x, y, z), METAL));
         break;
       case 'rod':
         metal.push(plain(new THREE.CylinderGeometry(p.radius * 0.6, p.radius, p.height, 8).translate(x, y + p.height / 2, z), METAL));
@@ -162,7 +162,7 @@ export function bakeStage(parts: readonly CorePart[], models: ReadonlyMap<string
   return { metal: metal.length ? mergeGeometries(metal) : null, glow: glow.length ? mergeGeometries(glow) : null };
 }
 
-/** Un-indexed position + normal + colour only, so any two merge. */
+/** Un-indexed position + normal + colour (the source's vertex colours, if any, times `color`), so any two merge. */
 function plain(src: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeometry {
   const flat = src.index ? src.toNonIndexed() : src;
   if (!flat.getAttribute('normal')) flat.computeVertexNormals();
@@ -171,7 +171,12 @@ function plain(src: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeome
   g.setAttribute('normal', flat.getAttribute('normal'));
   const n = flat.getAttribute('position').count;
   const c = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) color.toArray(c, i * 3);
+  const own = flat.getAttribute('color');
+  for (let i = 0; i < n; i++) {
+    c[i * 3] = color.r * (own?.getX(i) ?? 1);
+    c[i * 3 + 1] = color.g * (own?.getY(i) ?? 1);
+    c[i * 3 + 2] = color.b * (own?.getZ(i) ?? 1);
+  }
   g.setAttribute('color', new THREE.BufferAttribute(c, 3));
   return g;
 }

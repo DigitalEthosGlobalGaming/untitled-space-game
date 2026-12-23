@@ -12,7 +12,8 @@ import { RenderContext } from './renderContext';
 const FOV = 38;
 /** Debris field in view space: half width and height at depth 1, and the depth range. */
 const FIELD = { x: 1.0, y: 0.5, near: 14, far: 110 };
-const PIECES = 46;
+/** Pieces in total, shared out over the debris models. */
+const PIECES = 56;
 /** Drift speed (world units / s) and the camera's slow sway (radians). */
 const DRIFT = [0.25, 0.9] as const;
 const SWAY = 0.018;
@@ -87,9 +88,13 @@ export class MenuScene {
     if (this.disposed) return;
     const kinds = loaded.filter((d) => d.src !== null);
     if (kinds.length === 0) return;
-    const per = Math.max(1, Math.ceil(PIECES / kinds.length));
     const rand = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
-    for (const { src, size } of kinds) {
+    // Random start, so which models get the leftover pieces (or none, if there are more models than pieces) varies.
+    const first = Math.floor(Math.random() * kinds.length);
+    for (let k = 0; k < kinds.length; k++) {
+      const per = Math.floor((PIECES + k) / kinds.length);
+      if (per === 0) continue;
+      const { src, size } = kinds[(first + k) % kinds.length];
       const parts = bakeParts(normalizedClone(src!, { size, anchor: 'middle' }));
       const meshes = parts.map(({ geometry, material }) => {
         const im = new THREE.InstancedMesh(geometry, material, per);

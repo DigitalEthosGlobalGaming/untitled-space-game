@@ -3,7 +3,7 @@ import { defineRobot } from '../define';
 export const ROBOTS = [
   defineRobot({
     id: 'drone',
-    model: 'kenney/space-kit/models/rover.glb',
+    model: 'models/robots/drone.glb',
     name: 'Drone',
     description: 'A small ground robot: hauls items, builds, repairs and deconstructs. Walks on platforms only.',
     powerSource: 'battery',

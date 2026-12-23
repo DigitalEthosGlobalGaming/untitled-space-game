@@ -6,7 +6,7 @@ import { defineDebris, defineLootTable } from '../define';
  * iron, copper, gold) are a later tier and must not drop yet (content.test enforces this).
  * Balance (T108): scrap is the common drop; gears are uncommon (the Fabricator presses them from scrap).
  */
-const SPACE_KIT = 'kenney/space-kit/models';
+const salvage = (...names: string[]): string[] => names.map((n) => `models/salvage/${n}.glb`);
 
 export const LOOT_TABLES = [
   defineLootTable({
@@ -92,7 +92,7 @@ export const DEBRIS = [
     spawnWeight: 10,
     value: 1,
     tags: ['rock'],
-    models: [`${SPACE_KIT}/rocks_smallA.glb`, `${SPACE_KIT}/rocks_smallB.glb`],
+    models: salvage('pebble-a', 'pebble-b', 'pebble-c', 'rock-c', 'rubble-a', 'rubble-b'),
   }),
   defineDebris({
     id: 'hull_chunk',
@@ -105,7 +105,10 @@ export const DEBRIS = [
     breakTime: 3,
     value: 2,
     tags: ['metal'],
-    models: [`${SPACE_KIT}/meteor_half.glb`, `${SPACE_KIT}/rock.glb`],
+    models: salvage(
+      'hull-panel-a', 'hull-sheet', 'plate-shard-a', 'grate', 'beams-crossed',
+      'beams-star', 'truss-bent', 'truss-broken', 'solar-a', 'engine-block',
+    ),
   }),
   defineDebris({
     id: 'planet_chunk',
@@ -117,7 +120,7 @@ export const DEBRIS = [
     breakTime: 4,
     value: 2.5,
     tags: ['rock'],
-    models: [`${SPACE_KIT}/meteor.glb`, `${SPACE_KIT}/meteor_detailed.glb`],
+    models: salvage('rock-a', 'rock-b', 'rock-d', 'rock-e', 'rock-rough', 'rock-pitted-a', 'rock-pitted-b'),
   }),
   defineDebris({
     id: 'crystal_rock',
@@ -128,7 +131,7 @@ export const DEBRIS = [
     spawnWeight: 3,
     value: 3,
     tags: ['rock', 'crystal'],
-    models: [`${SPACE_KIT}/rock_crystals.glb`],
+    models: salvage('rock-crystal-a', 'rock-crystal-b'),
   }),
   defineDebris({
     id: 'cargo_crate',
@@ -140,7 +143,7 @@ export const DEBRIS = [
     breakTime: 2,
     value: 3,
     tags: ['container'],
-    models: [`${SPACE_KIT}/barrels.glb`],
+    models: salvage('crate-a', 'crate-b'),
   }),
   defineDebris({
     id: 'volatile_canister',
@@ -154,7 +157,7 @@ export const DEBRIS = [
     value: 4,
     volatile: { maxPullSpeed: 3, impactImpulse: 6, radius: 4, impulse: 25, wallDamage: 30, fuse: 0.7 },
     tags: ['container', 'hazard'],
-    models: [`${SPACE_KIT}/barrel.glb`],
+    models: salvage('power-cell-a', 'power-cell-b', 'power-cell-c', 'tank-a', 'tank-b'),
   }),
   defineDebris({
     id: 'derelict_wreck',
@@ -169,7 +172,7 @@ export const DEBRIS = [
     wreck: true,
     restitution: 0.1,
     tags: ['wreck', 'large'],
-    models: [`${SPACE_KIT}/craft_cargoA.glb`, `${SPACE_KIT}/craft_miner.glb`],
+    models: salvage('clump-engine', 'clump-hull', 'clump-plates', 'clump-rock', 'clump-tanks', 'clump-truss'),
   }),
   // Derelict signal wreck: too heavy for the Core beam alone (mass × beamHoldAccel > one beam's
   // force), so collectors in range must assist (or research must raise beam strength).
@@ -186,6 +189,6 @@ export const DEBRIS = [
     wreck: true,
     restitution: 0.05,
     tags: ['wreck', 'large'],
-    models: [`${SPACE_KIT}/craft_cargoB.glb`],
+    models: salvage('hull-barrel', 'clump-engine', 'clump-hull', 'clump-plates'),
   }),
 ];

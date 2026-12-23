@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { assetUrl } from './assetUrl';
+import { mapLevels, prepareModel } from './modelLevels';
 
 const loader = new GLTFLoader();
 const cache = new Map<string, Promise<THREE.Object3D | null>>();
@@ -15,7 +16,7 @@ export function loadModel(path: string): Promise<THREE.Object3D | null> {
   if (!p) {
     p = loader
       .loadAsync(assetUrl(path))
-      .then((g) => g.scene as THREE.Object3D)
+      .then(prepareModel)
       .catch((e: unknown) => {
         console.warn(`model '${path}' failed to load`, e);
         return null;
@@ -63,7 +64,7 @@ export interface InstancePart {
   material: THREE.Material | THREE.Material[];
 }
 
-/** Bake every mesh of `root` (with its transform relative to root) into standalone parts. */
+/** Bake every mesh of `root` (with its transform relative to root) into standalone parts, at all their levels of detail. */
 export function bakeParts(root: THREE.Object3D): InstancePart[] {
   root.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
@@ -73,9 +74,7 @@ export function bakeParts(root: THREE.Object3D): InstancePart[] {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
     m.multiplyMatrices(inv, mesh.matrixWorld);
-    const g = mesh.geometry.clone();
-    g.applyMatrix4(m);
-    parts.push({ geometry: g, material: mesh.material });
+    parts.push({ geometry: mapLevels(mesh.geometry, (g) => g.clone().applyMatrix4(m)), material: mesh.material });
   });
   return parts;
 }

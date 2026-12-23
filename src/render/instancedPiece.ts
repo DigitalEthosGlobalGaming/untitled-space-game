@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { bakeParts, type InstancePart } from './assets';
+import { levelsOf } from './modelLevels';
 
 /** Bake `root` into parts whose bounds fill the unit box (measured, not guessed). */
 export function unitParts(root: THREE.Object3D): InstancePart[] {
@@ -20,7 +21,8 @@ export function unitParts(root: THREE.Object3D): InstancePart[] {
   const fit = new THREE.Matrix4()
     .makeScale(1 / Math.max(1e-6, size.x), 1 / Math.max(1e-6, size.y), 1 / Math.max(1e-6, size.z))
     .multiply(new THREE.Matrix4().makeTranslation(-c.x, -box.min.y, -c.z));
-  for (const p of parts) p.geometry.applyMatrix4(fit);
+  // Every level by the finest one's bounds.
+  for (const p of parts) for (const g of new Set(levelsOf(p.geometry))) g.applyMatrix4(fit);
   return parts;
 }
 
@@ -94,9 +96,10 @@ export class InstancedPiece {
   private grow(capacity: number): void {
     const old = this.meshes;
     this.meshes = this.parts.map((p, k) => {
-      const mesh = new THREE.InstancedMesh(p.geometry, p.material, capacity);
-      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
       const prev = old[k];
+      // The old mesh may show another level of detail.
+      const mesh = new THREE.InstancedMesh(prev?.geometry ?? p.geometry, p.material, capacity);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
       if (prev) {
         mesh.instanceMatrix.array.set(prev.instanceMatrix.array.subarray(0, this.capacity * 16));
         mesh.instanceColor.array.set(prev.instanceColor!.array.subarray(0, this.capacity * 3));

@@ -253,12 +253,12 @@ export class MachinesView {
       glow.visible = f.k > 0.02;
     } else {
       glow.visible = false;
-      // Smoke puffs while burning.
+      // Smoke puffs from the exhaust stack while burning.
       if (f.working && sdt > 0) {
         f.smokeT -= sdt;
         if (f.smokeT <= 0) {
           f.smokeT = 0.7 + Math.random() * 0.6;
-          this.particles.burst(f.x + f.w * 0.22, f.top + 0.05, f.z - f.d * 0.22, { count: 4, color: SMOKE, intensity: 0.45, speed: [0.2, 0.5], life: [1.1, 1.8], size: [0.22, 0.4], lift: 3, drag: 0.8 });
+          this.particles.burst(f.x + f.w * 0.38, f.top + 0.05, f.z - f.d * 0.31, { count: 4, color: SMOKE, intensity: 0.45, speed: [0.2, 0.5], life: [1.1, 1.8], size: [0.22, 0.4], lift: 3, drag: 0.8 });
         }
       }
     }

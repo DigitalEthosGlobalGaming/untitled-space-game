@@ -7,7 +7,7 @@
  *   outline and dimmed materials, refreshed a few times a second (NoPowerMarkers, pooled).
  * - Blueprints: translucent cyan ghost of the def, a progress bar, one icon per cost item
  *   (dim until delivered), amber tint while waiting for materials.
- * - Piles: a small heap of item-coloured chunks, sized by quantity.
+ * - Piles: a small heap of the items' own models, sized by quantity.
  * - Deconstruction marks: a pulsing red outline box over the whole target (building footprint or
  *   tile) until a drone removes it or it is unmarked.
  * - Walls, doors and airlocks (blueprints and the placement ghost) use the station's autotiling: a
@@ -28,7 +28,7 @@
  * tick (SimGate), not every frame. Icons and glows are static sprites (no per-frame matrices).
  */
 import * as THREE from 'three';
-import type { BuildingDef } from '../../content/types';
+import type { BuildingDef, ItemDef } from '../../content/types';
 import type { Game } from '../../game/game';
 import { Site } from '../../sim/construction/construction';
 import type { SiteStatus } from '../../sim/drones/droneSystem';
@@ -43,11 +43,20 @@ import { HighlightBoxes, type BoxSpec } from '../effects/highlightBoxes';
 import { dimOf, NoPowerMarkers, type NoPowerSpec } from '../effects/noPower';
 import { footprintBox, setModelHeight } from '../footprints';
 import { ITEM_COLORS, itemIconTexture } from '../itemIcons';
-import { unitParts } from '../instancedPiece';
 import { InstancedSet } from '../instancedSet';
 import { SimGate } from '../simGate';
 import type { InstancePart } from '../assets';
-import { AIRLOCK, DOOR_JAMB, DOOR_PANEL, DOOR_PANEL_MODEL, WALL_HEIGHT, WALL_MODEL, WALL_THICKNESS } from '../stationKit';
+import {
+  AIRLOCK,
+  AIRLOCK_JAMB_MODEL,
+  AIRLOCK_LEAF_MODEL,
+  DOOR_JAMB_MODEL,
+  DOOR_JAMB_OFFSET,
+  DOOR_PANEL_MODEL,
+  HULL_MODELS,
+  WALL_THICKNESS,
+  wallSegmentModel,
+} from '../stationKit';
 import { doorAlongZ, E, N, S, W, wallSegments } from '../wallAutotile';
 import { isHullKind } from '../../sim/station/station';
 import { TileKind } from '../../sim/grid/tileGrid';
@@ -137,9 +146,13 @@ interface PileObj {
   x: number;
   z: number;
   chunks: number;
+  /** What its chunks are drawn with. */
+  sets: InstancedSet[];
   seen: number;
 }
 
+/** Largest extent of an item lying in a pile. */
+const ITEM_SIZE = 0.24;
 /** Chunk owner ids: pile eid * MAX_CHUNKS + chunk index. */
 const MAX_CHUNKS = 64;
 
@@ -190,6 +203,8 @@ export class BuildingsView {
   private readonly crateBars: { bg: InstancedSet; fill: InstancedSet };
   private readonly siteBars: { bg: InstancedSet; fill: InstancedSet };
   private readonly chunks: InstancedSet;
+  /** Pile items drawn as their own model, by item id. */
+  private readonly itemSets = new Map<string, InstancedSet>();
   private readonly marks: HighlightBoxes;
   private readonly noPower: NoPowerMarkers;
   private noPowerKey = '';
@@ -222,8 +237,6 @@ export class BuildingsView {
   private readonly gate: SimGate;
   /** Chargers with a drone charging (refreshed with the gate). */
   private readonly charging = new Set<number>();
-  /** Wall model fitted to the unit box (as the station's instanced walls), for wall ghosts. */
-  private wallUnit: InstancePart[] | null = null;
   private readonly power: PowerPreview;
   /** Set by `previewPlacement` this frame; the preview hides when nobody asked for it. */
   private previewAsked = false;
@@ -259,7 +272,7 @@ export class BuildingsView {
   /** Preload every building model so placement ghosts don't pop. */
   async load(): Promise<void> {
     const defs = this.game.sim.registry.buildings.all();
-    await Promise.all([...defs.map((d) => this.ensureModel(d)), this.ensurePath(WALL_MODEL), this.ensurePath(DOOR_PANEL_MODEL)]);
+    await Promise.all([...defs.map((d) => this.ensureModel(d)), ...HULL_MODELS.map((p) => this.ensurePath(p)), ...this.game.sim.registry.items.all().map((d) => this.loadItem(d))]);
     // Measure each building model once, so hover outlines and pick boxes fit its real height.
     // (Tiles keep fixed heights; the Core and collectors are drawn by the station view.)
     const box = new THREE.Box3();
@@ -271,6 +284,14 @@ export class BuildingsView {
       box.setFromObject(m);
       if (!box.isEmpty()) setModelHeight(d.id, Math.max(0.2, box.max.y + 0.05));
     }
+  }
+
+  /** An item's model, small enough to lie in a heap. Items without one stay plain chunks. */
+  private async loadItem(def: ItemDef): Promise<void> {
+    const src = def.model ? await loadModel(def.model) : null;
+    if (!src) return;
+    const parts = bakeParts(normalizedClone(src, { size: ITEM_SIZE, axis: 'max' }));
+    this.itemSets.set(def.id, new InstancedSet(this.instances, parts, { castShadow: true, receiveShadow: true }));
   }
 
   private ensureModel(def: BuildingDef): Promise<void> {
@@ -312,32 +333,31 @@ export class BuildingsView {
 
   /** A wall as the station draws it for a neighbour mask (null while loading). */
   private wallModel(mask: number, material?: THREE.Material): THREE.Group | null {
-    if (!this.wallUnit) {
-      const src = this.models.get(WALL_MODEL);
-      if (!src) {
-        void this.ensurePath(WALL_MODEL);
-        return null;
-      }
-      this.wallUnit = unitParts(src);
-    }
+    if (!this.hullReady()) return null;
     const out = new THREE.Group();
     this.fillWall(out, mask, material);
     return out;
+  }
+
+  /** Are all wall and door pieces loaded? Starts loading them if not. */
+  private hullReady(): boolean {
+    for (const p of HULL_MODELS) if (!this.models.has(p)) void this.ensurePath(p);
+    return HULL_MODELS.every((p) => this.models.has(p));
   }
 
   /** Replace `out`'s children with the wall segments for `mask` (StationView's layout). */
   private fillWall(out: THREE.Group, mask: number, material?: THREE.Material): void {
     out.clear();
     for (const seg of wallSegments(mask, WALL_THICKNESS)) {
-      const g = new THREE.Group();
+      const g = this.models.get(wallSegmentModel(seg.length))!.clone(true);
       g.position.set(seg.x, 0, seg.z);
       g.rotation.y = seg.alongZ ? Math.PI / 2 : 0;
-      g.scale.set(seg.length, WALL_HEIGHT, WALL_THICKNESS);
-      for (const p of this.wallUnit!) {
-        const m = new THREE.Mesh(p.geometry, material ?? p.material);
+      g.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
         m.receiveShadow = true;
-        g.add(m);
-      }
+        if (material) m.material = material;
+      });
       out.add(g);
     }
     out.userData.wallMask = mask;
@@ -374,7 +394,7 @@ export class BuildingsView {
       obj.rotation.y = alongZ ? Math.PI / 2 : 0;
       return;
     }
-    if (obj.userData.wallMask === mask || !this.wallUnit || !(obj instanceof THREE.Group)) return;
+    if (obj.userData.wallMask === mask || !this.hullReady() || !(obj instanceof THREE.Group)) return;
     let mat: THREE.Material | undefined;
     obj.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -399,33 +419,20 @@ export class BuildingsView {
    * leaves (inner / outer) and its cycle light.
    */
   private doorModel(airlock: boolean): THREE.Group | null {
-    const wall = this.models.get(WALL_MODEL);
-    const panel = this.models.get(DOOR_PANEL_MODEL);
-    if (!wall || !panel) {
-      void this.ensurePath(WALL_MODEL);
-      void this.ensurePath(DOOR_PANEL_MODEL);
-      return null;
-    }
+    if (!this.hullReady()) return null;
     const out = new THREE.Group();
-    const fit = (src: THREE.Object3D, w: number, h: number, d: number, x: number) => {
-      const o = normalizedClone(src, { size: 1 });
-      const ext = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
-      o.scale.set(w / Math.max(1e-6, ext.x), h / Math.max(1e-6, ext.y), d / Math.max(1e-6, ext.z));
-      o.position.x = x;
+    const put = (path: string, x: number, z = 0) => {
+      const o = this.models.get(path)!.clone(true);
+      o.position.set(x, 0, z);
       out.add(o);
     };
-    const jo = 0.5 - DOOR_JAMB.width / 2;
-    fit(wall, DOOR_JAMB.width, DOOR_JAMB.height, DOOR_JAMB.thickness, -jo);
-    fit(wall, DOOR_JAMB.width, DOOR_JAMB.height, DOOR_JAMB.thickness, jo);
+    for (const side of [-DOOR_JAMB_OFFSET, DOOR_JAMB_OFFSET]) put(airlock ? AIRLOCK_JAMB_MODEL : DOOR_JAMB_MODEL, side);
     if (airlock) {
-      for (const side of [-1, 1]) {
-        fit(panel, DOOR_PANEL.width, DOOR_PANEL.height, AIRLOCK.panelThickness, 0);
-        out.children[out.children.length - 1]!.position.z = side * AIRLOCK.offset;
-      }
+      for (const side of [-1, 1]) put(AIRLOCK_LEAF_MODEL, 0, side * AIRLOCK.offset);
       const light = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.2, 0.2) }));
       light.position.y = AIRLOCK.lightY - (FLOOR_Y + 0.3);
       out.add(light);
-    } else fit(panel, DOOR_PANEL.width, DOOR_PANEL.height, DOOR_PANEL.thickness, 0);
+    } else put(DOOR_PANEL_MODEL, 0);
     out.position.y = FLOOR_Y + 0.3;
     out.traverse((o) => {
       o.castShadow = false;
@@ -588,7 +595,7 @@ export class BuildingsView {
       this.ghostSet(s);
     }
     for (const s of this.defSets.values()) for (const set of [s.normal, s.dim, s.ghost]) if (set) set.warm = on;
-    for (const set of [this.crateBars.bg, this.crateBars.fill, this.siteBars.bg, this.siteBars.fill, this.chunks]) set.warm = on;
+    for (const set of [this.crateBars.bg, this.crateBars.fill, this.siteBars.bg, this.siteBars.fill, this.chunks, ...this.itemSets.values()]) set.warm = on;
   }
 
   // ------------------------------------------------------------------ unpowered warnings
@@ -928,7 +935,7 @@ export class BuildingsView {
       let o = this.piles.get(eid);
       if (!o || o.key !== key || o.x !== x || o.z !== z) {
         if (o) this.removeChunks(eid, o);
-        o = { key, x, z, chunks: 0, seen: 0 };
+        o = { key, x, z, chunks: 0, sets: [], seen: 0 };
         this.piles.set(eid, o);
         if (box) this.makeHeap(eid, o, box.items);
       }
@@ -942,25 +949,29 @@ export class BuildingsView {
   }
 
   private removeChunks(eid: number, o: PileObj): void {
-    for (let n = 0; n < o.chunks; n++) this.chunks.remove(eid * MAX_CHUNKS + n);
+    for (let n = 0; n < o.chunks; n++) for (const set of o.sets) set.remove(eid * MAX_CHUNKS + n);
+    o.sets.length = 0;
     o.chunks = 0;
   }
 
-  /** A small heap of item-coloured chunks (one instance each), sized by quantity. */
+  /** A small heap of items (one instance each; plain coloured chunks for those without a model), sized by quantity. */
   private makeHeap(eid: number, o: PileObj, items: Readonly<Record<string, number>>): void {
     let n = 0;
     for (const item in items) {
       const qty = items[item]!;
       if (qty <= 0) continue;
-      const color = this.col.set(ITEM_COLORS[item] ?? '#9aa3ad');
+      const set = this.itemSets.get(item) ?? this.chunks;
+      const color = this.col.set(set === this.chunks ? (ITEM_COLORS[item] ?? '#9aa3ad') : '#ffffff');
+      if (!o.sets.includes(set)) o.sets.push(set);
       const chunks = Math.min(6, qty);
       for (let k = 0; k < chunks && n < MAX_CHUNKS; k++, n++) {
-        const a = hash01(eid * 17 + n) * Math.PI * 2;
-        const r = n === 0 ? 0 : 0.08 + 0.12 * hash01(eid * 5 + n);
+        // One in the middle, five round it, then the next layer on top, turned a little.
         const layer = Math.floor(n / 6);
-        this.p.set(o.x + Math.cos(a) * r, 0.05 + layer * 0.08, o.z + Math.sin(a) * r);
-        this.q.setFromEuler(this.e.set((hash01(n + 3) - 0.5) * 0.6, a, (hash01(n + 9) - 0.5) * 0.6));
-        this.chunks.add(eid * MAX_CHUNKS + n, this.m.compose(this.p, this.q, this.sc.set(1, 1, 1)), color);
+        const a = ((n % 6) / 5) * Math.PI * 2 + layer * 0.6 + hash01(eid * 17 + n) * 0.7;
+        const r = n % 6 === 0 ? 0 : 0.2 + 0.05 * hash01(eid * 5 + n) - layer * 0.03;
+        this.p.set(o.x + Math.cos(a) * r, layer * 0.1 + (set === this.chunks ? 0.05 : 0), o.z + Math.sin(a) * r);
+        this.q.setFromEuler(this.e.set((hash01(n + 3) - 0.5) * 0.25, a * 2, (hash01(n + 9) - 0.5) * 0.25));
+        set.add(eid * MAX_CHUNKS + n, this.m.compose(this.p, this.q, this.sc.set(1, 1, 1)), color);
       }
     }
     o.chunks = n;

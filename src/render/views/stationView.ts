@@ -6,7 +6,7 @@
  * Floors, walls and doors are instanced (one InstancedMesh per model part), rebuilt only when
  * the structure changes. Only damaged or flashing walls and moving doors are touched per frame.
  *
- * Airlocks (T103) look apart from doors: amber-trimmed jambs, two thinner leaves (inner and outer)
+ * Airlocks (T103) look apart from doors: rounded, deeper jambs, two thinner leaves with a porthole (inner and outer)
  * that never open together, and a cycle light over the opening: amber, pulsing, while a drone
  * waits inside (`game.breach.airlockWait`), green when ready. The sim never opens an airlock; the
  * leaf on a passing drone's side slides open for it, and both stay shut while it cycles.
@@ -18,28 +18,35 @@ import { queryEntitiesUnordered, store } from '../../sim/ecs/world';
 import { MAX_INTEGRITY, TileKind, type TileGrid } from '../../sim/grid/tileGrid';
 import { getBox, total } from '../../sim/inventory/inventory';
 import { isHullKind } from '../../sim/station/station';
-import { loadModel, normalizedClone, placeholderRoot } from '../assets';
+import { bakeParts, loadModel, normalizedClone, placeholderRoot } from '../assets';
+import { EYE_Y } from '../coreLooks';
 import { glowTexture } from '../effects/flashes';
 import { setDimmed } from '../effects/noPower';
 import { InstancedPiece, unitParts } from '../instancedPiece';
 import {
   AIRLOCK,
-  DOOR_JAMB,
-  DOOR_PANEL,
+  AIRLOCK_JAMB_MODEL,
+  AIRLOCK_LEAF_MODEL,
+  COLLECTOR,
+  DOOR_JAMB_MODEL,
+  DOOR_JAMB_OFFSET,
   DOOR_PANEL_MODEL,
+  DOOR_SLIDE,
   DOOR_SPEED,
   FLOOR_MODEL,
   FLOOR_THICKNESS,
+  HULL_MODELS,
   TONES,
-  WALL_HEIGHT,
-  WALL_MODEL,
   WALL_THICKNESS,
+  wallSegmentModel,
 } from '../stationKit';
 import { floorPanelMaterial } from '../surfaceShaders';
 import { CoreGrowth } from './coreGrowth';
 import { doorAlongZ, E, N, S, W, wallSegments } from '../wallAutotile';
 
-const SPACE = 'kenney/space-kit/models';
+const CORE_MODEL = 'models/buildings/core.glb';
+/** Every hull piece is built at its real size. */
+const ONE = new THREE.Vector3(1, 1, 1);
 
 /** Floor top sits at y = 0 (the play plane). */
 const FLOOR_Y = -0.3;
@@ -72,18 +79,23 @@ interface DoorView {
 
 interface ArrayView {
   root: THREE.Group;
-  dish: THREE.Object3D;
+  /** Base and arm (dimmed together). */
+  model: THREE.Group;
+  /** The part that turns to the target. */
+  arm: THREE.Object3D;
   lightMat: THREE.MeshStandardMaterial;
   spawnT: number;
   yaw: number;
-  /** Idle spin speed factor, eased 0..1 (0 when unpowered or the hold is full). */
+  /** Where the idle sweep is, and its speed factor, eased 0..1 (0 when unpowered or the hold is full). */
+  phase: number;
   spin: number;
   /** Update pass that last saw it. */
   seen: number;
 }
 
-/** Idle dish spin (rad/s) and how fast it eases up / down (1/s). */
-const ARRAY_SPIN = 0.4;
+/** Idle arm sweep (rad/s of its cycle), how fast the arm turns to where it should point, and how fast the sweep eases up / down (1/s). */
+const ARRAY_SPIN = 0.7;
+const ARRAY_TURN = { target: 10, idle: 2.5 };
 const ARRAY_SPIN_EASE = 1.5;
 
 const easeOutBack = (t: number) => {
@@ -106,9 +118,8 @@ export class StationView {
   private readonly flash = new Map<number, number>();
   private seenVersion = -1;
   private floorPiece: InstancedPiece | null = null;
-  private wallPiece: InstancedPiece | null = null;
-  private doorJambs: InstancedPiece | null = null;
-  private doorPanels: InstancedPiece | null = null;
+  /** Wall and door pieces by model path (HULL_MODELS); empty until loaded. */
+  private readonly hull = new Map<string, InstancedPiece>();
   /** Airlock cycle lights (one sprite each, pooled across rebuilds). */
   private readonly lockLights: THREE.Sprite[] = [];
   private lockLightsUsed = 0;
@@ -158,7 +169,7 @@ export class StationView {
       roughness: 0.3,
     });
     this.eye = new THREE.Mesh(new THREE.IcosahedronGeometry(0.38, 2), this.eyeMat);
-    this.eye.position.y = 2.05;
+    this.eye.position.y = EYE_Y;
     const ringMat = new THREE.MeshStandardMaterial({
       color: 0x0a0f14,
       emissive: new THREE.Color(0.3, 0.85, 1.0),
@@ -166,42 +177,30 @@ export class StationView {
     });
     for (let i = 0; i < 2; i++) {
       const r = new THREE.Mesh(new THREE.TorusGeometry(0.62 + i * 0.16, 0.025, 8, 64), ringMat);
-      r.position.y = 2.05;
+      r.position.y = EYE_Y;
       this.rings.push(r);
     }
     this.coreLight = new THREE.PointLight(0x55d8ff, 6, 9, 1.6);
-    this.coreLight.position.y = 2.1;
+    this.coreLight.position.y = EYE_Y + 0.05;
     this.coreBody.add(this.growth.group);
     this.core.add(this.growth.halo, this.coreBody, this.eye, ...this.rings, this.coreLight);
   }
 
   async load(): Promise<void> {
-    const paths: Record<string, string> = {
-      wall: WALL_MODEL,
-      doorPanel: DOOR_PANEL_MODEL,
-      floor: FLOOR_MODEL,
-      coreBase: `${SPACE}/structure_detailed.glb`,
-      coreMachine: `${SPACE}/machine_generatorLarge.glb`,
-      dish: `${SPACE}/satelliteDish.glb`,
-    };
-    const entries = await Promise.all(
-      Object.entries(paths).map(async ([k, p]) => [k, (await loadModel(p)) ?? placeholderRoot()] as const),
-    );
+    const paths = [...HULL_MODELS, FLOOR_MODEL, CORE_MODEL, COLLECTOR.base, COLLECTOR.arm];
+    const entries = await Promise.all(paths.map(async (p) => [p, (await loadModel(p)) ?? placeholderRoot()] as const));
     this.models = Object.fromEntries(entries);
 
-    // The Core body: a 2x2 frame with the generator inside; the glowing eye floats above.
-    const base = normalizedClone(this.models.coreBase, { size: 2, stretch: [1, 0.85, 1] });
-    const machine = normalizedClone(this.models.coreMachine, { size: 1.3 });
-    machine.position.y = 0.02;
-    this.coreBody.add(base, machine);
+    // The Core's pedestal; the glowing eye floats above it.
+    this.coreBody.add(normalizedClone(this.models[CORE_MODEL]!, { size: 1.96 }));
+    this.coreBody.traverse((o) => {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    });
     await this.growth.load();
 
-    const piece = (key: string, opts: ConstructorParameters<typeof InstancedPiece>[2]) =>
-      new InstancedPiece(this.tiles, unitParts(this.models[key]!), opts);
-    this.floorPiece = piece('floor', { receiveShadow: true, material: floorPanelMaterial });
-    this.wallPiece = piece('wall', { castShadow: true, receiveShadow: true });
-    this.doorJambs = piece('wall', { castShadow: true, receiveShadow: true });
-    this.doorPanels = piece('doorPanel', { castShadow: true, receiveShadow: true });
+    this.floorPiece = new InstancedPiece(this.tiles, unitParts(this.models[FLOOR_MODEL]!), { receiveShadow: true, material: floorPanelMaterial });
+    for (const p of HULL_MODELS) this.hull.set(p, new InstancedPiece(this.tiles, bakeParts(this.models[p]!), { castShadow: true, receiveShadow: true }));
     this.builtVersion = -1;
   }
 
@@ -220,7 +219,7 @@ export class StationView {
     this.dim = paused ? 1 : 0;
   }
 
-  /** Current interpolation-free yaw for each array's dish toward its target. */
+  /** Current interpolation-free yaw for each collector's arm toward its target. */
   update(dt: number, targetOf: (eid: number) => THREE.Vector3 | null): void {
     this.time += dt;
     const grid = this.game.station.grid;
@@ -238,7 +237,7 @@ export class StationView {
     this.coreBody.scale.set(1 + 0.14 * sq, 1 - 0.2 * sq, 1 + 0.14 * sq);
     this.eyePulse = Math.max(0, this.eyePulse - dt * 2.2);
     const bob = Math.sin(this.time * 1.6) * 0.06;
-    this.eye.position.y = 2.05 + bob - 0.25 * sq;
+    this.eye.position.y = EYE_Y + bob - 0.25 * sq;
     const eyeScale = 1 + 0.35 * this.eyePulse;
     this.eye.scale.setScalar(eyeScale);
     const dimK = 1 - 0.6 * this.dim;
@@ -254,12 +253,12 @@ export class StationView {
     this.updateArrays(dt, targetOf);
   }
 
-  /** Dish tip world position for an array building (beam origin). */
+  /** The emitter in a collector's claw, in world space (beam origin). */
   arrayTip(eid: number, out: THREE.Vector3): boolean {
     const a = this.arrays.get(eid);
     if (!a) return false;
-    out.set(0, 0.75, 0);
-    a.root.localToWorld(out);
+    a.arm.updateWorldMatrix(true, false);
+    a.arm.localToWorld(out.set(...COLLECTOR.tip));
     return true;
   }
 
@@ -282,18 +281,20 @@ export class StationView {
       let a = this.arrays.get(eid);
       if (!a) {
         const root = new THREE.Group();
-        const dish = normalizedClone(this.models.dish ?? placeholderRoot(), { size: 0.95 });
-        const pad = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.48, 0.12, 16),
-          new THREE.MeshStandardMaterial({ color: 0x30363d, metalness: 0.6, roughness: 0.5 }),
-        );
-        pad.position.y = -0.06;
+        const model = new THREE.Group();
+        const arm = (this.models[COLLECTOR.arm] ?? placeholderRoot()).clone(true);
+        arm.position.set(...COLLECTOR.pivot);
+        model.add((this.models[COLLECTOR.base] ?? placeholderRoot()).clone(true), arm);
+        model.traverse((o) => {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        });
         const lightMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(0.3, 1, 0.8), emissiveIntensity: 4 });
         const light = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), lightMat);
-        light.position.set(0.32, 0.05, 0.32);
-        root.add(pad, dish, light);
+        light.position.set(-0.28, 0.08, -0.22);
+        root.add(model, light);
         this.group.add(root);
-        a = { root, dish, lightMat, spawnT: 0, yaw: eid, spin: 1, seen: 0 };
+        a = { root, model, arm, lightMat, spawnT: 0, yaw: COLLECTOR.rest, phase: eid, spin: 1, seen: 0 };
         this.arrays.set(eid, a);
         a.root.position.set(pos.x[eid]!, 0, pos.y[eid]!);
       }
@@ -303,26 +304,26 @@ export class StationView {
         a.root.scale.setScalar(Math.max(0.001, easeOutBack(a.spawnT)));
       }
       // Power light: green when powered, steady amber when the hold is full, blinking red when
-      // unpowered. The dish spins only while it can collect; otherwise the spin eases to a stop.
+      // unpowered. The idle arm sweeps over its bin only while it can collect; otherwise it eases to a stop.
       const powered = this.game.collectorPowered(eid);
       const full = this.holdFull(eid);
-      setDimmed(a.dish, !powered); // badge + outline: BuildingsView (NoPowerMarkers)
+      setDimmed(a.model, !powered); // badge + outline: BuildingsView (NoPowerMarkers)
       if (!powered) a.lightMat.emissive.setRGB(Math.sin(this.time * 2 * Math.PI) > 0 ? 1.6 : 0.15, 0.08, 0.05);
       else if (full) a.lightMat.emissive.setRGB(1.4, 0.75, 0.1);
       else a.lightMat.emissive.setRGB(0.3, 1, 0.8);
       const active = powered && !full;
       a.spin += ((active ? 1 : 0) - a.spin) * (1 - Math.exp(-ARRAY_SPIN_EASE * dt));
       const t = active ? targetOf(eid) : null;
-      if (t) {
-        const want = Math.atan2(t.x - a.root.position.x, t.z - a.root.position.z);
-        let d = want - a.yaw;
-        while (d > Math.PI) d -= Math.PI * 2;
-        while (d < -Math.PI) d += Math.PI * 2;
-        a.yaw += d * (1 - Math.exp(-10 * dt));
-      } else {
-        a.yaw = (a.yaw + ARRAY_SPIN * a.spin * dt) % (Math.PI * 2);
-      }
-      a.dish.rotation.y = a.yaw;
+      a.phase += ARRAY_SPIN * a.spin * dt;
+      const want = t
+        ? Math.atan2(t.x - a.root.position.x - COLLECTOR.pivot[0], t.z - a.root.position.z - COLLECTOR.pivot[2])
+        : COLLECTOR.rest + COLLECTOR.sweep * Math.sin(a.phase);
+      let d = want - a.yaw;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      // Unpowered (or full), the arm stops where it is.
+      if (t || a.spin > 0.01) a.yaw += d * (1 - Math.exp(-(t ? ARRAY_TURN.target : ARRAY_TURN.idle * a.spin) * dt));
+      a.arm.rotation.y = a.yaw;
     }
     for (const [eid, a] of this.arrays) {
       if (a.seen === pass) continue;
@@ -335,12 +336,10 @@ export class StationView {
     this.builtGrid = grid;
     this.builtVersion = grid.structureVersion;
     this.seenVersion = -1;
-    if (!this.wallPiece) return;
+    if (!this.floorPiece) return;
     const st = this.game.station;
-    this.floorPiece!.reset();
-    this.wallPiece.reset();
-    this.doorJambs!.reset();
-    this.doorPanels!.reset();
+    this.floorPiece.reset();
+    for (const p of this.hull.values()) p.reset();
     this.walls.clear();
     this.doors = [];
     this.damaged = [];
@@ -351,9 +350,8 @@ export class StationView {
     const m = this.m;
     const floorTone = this.c.setRGB(...TONES.floor).clone();
     const wallTone = new THREE.Color(...TONES.wall);
-    const frameTone = new THREE.Color(...TONES.doorFrame);
-    const lockFrameTone = new THREE.Color(...TONES.airlockFrame);
-    // Under hull tiles, floors stop at the wall's outer face on sides facing vacuum.
+    // Under walls and doors, floors stop at the wall's outer face on sides facing vacuum. Airlocks are
+    // deeper than the wall and keep their whole tile.
     const trim = (1 - WALL_THICKNESS) / 2;
     for (let i = 0; i < grid.size; i++) {
       const k = grid.kinds[i];
@@ -366,7 +364,9 @@ export class StationView {
       let x1 = 0.5;
       let z0 = -0.5;
       let z1 = 0.5;
-      if (isHullKind(k)) {
+      // A door facing space acts as an airlock (T113) and looks like one.
+      const airlock = k === TileKind.Airlock || (k === TileKind.Door && this.game.breach.actsAsAirlock(i));
+      if (isHullKind(k) && !airlock) {
         if (vac(tx - 1, ty)) x0 += trim;
         if (vac(tx + 1, ty)) x1 -= trim;
         if (vac(tx, ty - 1)) z0 += trim;
@@ -374,7 +374,7 @@ export class StationView {
       }
       this.q.identity();
       m.compose(this.p.set(x + (x0 + x1) / 2, -FLOOR_THICKNESS, z + (z0 + z1) / 2), this.q, this.s.set(x1 - x0, FLOOR_THICKNESS, z1 - z0));
-      this.floorPiece!.push(m, floorTone);
+      this.floorPiece.push(m, floorTone);
       if (!isHullKind(k)) continue;
 
       const mask = (hull(tx, ty - 1) ? N : 0) | (hull(tx + 1, ty) ? E : 0) | (hull(tx, ty + 1) ? S : 0) | (hull(tx - 1, ty) ? W : 0);
@@ -384,16 +384,12 @@ export class StationView {
         const alongZ = doorAlongZ(mask, walls);
         this.q.setFromAxisAngle(UP, alongZ ? Math.PI / 2 : 0);
         // Two jambs at the ends of the run; the panel (placed by updateDoors) sits between them.
-        // A door facing space acts as an airlock (T113) and looks like one.
-        const airlock = k === TileKind.Airlock || this.game.breach.actsAsAirlock(i);
-        const jo = 0.5 - DOOR_JAMB.width / 2;
-        for (const side of [-1, 1]) {
-          m.compose(this.p.set(x + (alongZ ? 0 : side * jo), 0, z + (alongZ ? side * jo : 0)), this.q, this.s.set(DOOR_JAMB.width, DOOR_JAMB.height, DOOR_JAMB.thickness));
-          this.doorJambs!.push(m, airlock ? lockFrameTone : frameTone);
-        }
-        m.compose(this.p.set(x, 0, z), this.q, this.s.set(DOOR_PANEL.width, DOOR_PANEL.height, DOOR_PANEL.thickness));
-        const panel = this.doorPanels!.push(m, frameTone);
-        const panel2 = airlock ? this.doorPanels!.push(m, frameTone) : -1;
+        const jambs = this.hull.get(airlock ? AIRLOCK_JAMB_MODEL : DOOR_JAMB_MODEL)!;
+        for (const side of [-DOOR_JAMB_OFFSET, DOOR_JAMB_OFFSET]) jambs.push(m.compose(this.p.set(x + (alongZ ? 0 : side), 0, z + (alongZ ? side : 0)), this.q, ONE));
+        const panels = this.hull.get(airlock ? AIRLOCK_LEAF_MODEL : DOOR_PANEL_MODEL)!;
+        m.compose(this.p.set(x, 0, z), this.q, ONE);
+        const panel = panels.push(m);
+        const panel2 = airlock ? panels.push(m) : -1;
         const light = airlock ? this.lockLight(x, z) : null;
         this.doors.push({ tile: i, x, z, alongZ, panel, open: grid.doorOpen[i] ? 1 : 0, airlock, shown: -1, panel2, open2: 0, shown2: -1, light, wait: 0 });
         continue;
@@ -401,15 +397,16 @@ export class StationView {
       const segs = wallSegments(mask, WALL_THICKNESS);
       const refs: WallRef[] = [];
       for (const seg of segs) {
-        const piece = this.wallPiece;
+        const piece = this.hull.get(wallSegmentModel(seg.length, seg.alongZ ? ty : tx))!;
         const tone = wallTone;
         this.q.setFromAxisAngle(UP, seg.alongZ ? Math.PI / 2 : 0);
-        m.compose(this.p.set(x + seg.x, 0, z + seg.z), this.q, this.s.set(seg.length, WALL_HEIGHT, WALL_THICKNESS));
+        m.compose(this.p.set(x + seg.x, 0, z + seg.z), this.q, ONE);
         refs.push({ piece, index: piece.push(m, tone), tone });
       }
       this.walls.set(i, refs);
     }
-    for (const p of [this.floorPiece!, this.wallPiece, this.doorJambs!, this.doorPanels!]) p.commit();
+    this.floorPiece.commit();
+    for (const p of this.hull.values()) p.commit();
   }
 
   /** Integrity tint + hit flash, only for walls that are damaged or flashing. */
@@ -512,19 +509,20 @@ export class StationView {
   /** One airlock leaf at its offset from the wall line, slid `open` (0..1) along the run. */
   private placeLeaf(d: DoorView, index: number, open: number, side: number): void {
     const k = open * open * (3 - 2 * open);
-    const off = k * DOOR_PANEL.slide * (side < 0 ? 1 : -1);
+    const off = k * DOOR_SLIDE * (side < 0 ? 1 : -1);
     const perp = side * AIRLOCK.offset;
     this.q.setFromAxisAngle(UP, d.alongZ ? Math.PI / 2 : 0);
     this.m.compose(
       this.p.set(d.x + (d.alongZ ? perp : off), 0, d.z + (d.alongZ ? -off : perp)),
       this.q,
-      this.s.set(DOOR_PANEL.width, DOOR_PANEL.height, AIRLOCK.panelThickness),
+      ONE,
     );
-    this.doorPanels!.setMatrix(index, this.m);
-    const tc = TONES.airlock;
+    const leaves = this.hull.get(AIRLOCK_LEAF_MODEL)!;
+    leaves.setMatrix(index, this.m);
+    const tc = TONES.doorClosed;
     const closed = this.c3.setRGB(tc[0], tc[1], tc[2]);
     this.c.setRGB(...TONES.doorOpen);
-    this.doorPanels!.setColor(index, closed.lerp(this.c, k));
+    leaves.setColor(index, closed.lerp(this.c, k));
   }
 
   /** Door panels slide open while the door is open or a drone is on / next to it. */
@@ -572,18 +570,19 @@ export class StationView {
       if (d.open === d.shown) continue;
       d.shown = d.open;
       const k = d.open * d.open * (3 - 2 * d.open);
-      const off = k * DOOR_PANEL.slide;
+      const off = k * DOOR_SLIDE;
       this.q.setFromAxisAngle(UP, d.alongZ ? Math.PI / 2 : 0);
       this.m.compose(
         this.p.set(d.x + (d.alongZ ? 0 : off), 0, d.z - (d.alongZ ? off : 0)),
         this.q,
-        this.s.set(DOOR_PANEL.width, DOOR_PANEL.height, DOOR_PANEL.thickness),
+        ONE,
       );
-      this.doorPanels!.setMatrix(d.panel, this.m);
+      const panels = this.hull.get(DOOR_PANEL_MODEL)!;
+      panels.setMatrix(d.panel, this.m);
       const tc = TONES.doorClosed;
       closed.setRGB(tc[0], tc[1], tc[2]);
       this.c.setRGB(...TONES.doorOpen);
-      this.doorPanels!.setColor(d.panel, closed.lerp(this.c, k));
+      panels.setColor(d.panel, closed.lerp(this.c, k));
     }
   }
 }
