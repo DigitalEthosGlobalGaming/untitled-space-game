@@ -9,7 +9,8 @@ import type { ProductionTuning } from '../sim/production/production';
 import type { DroneTuning } from '../sim/drones/tuning';
 import type { ItemCounts } from '../sim/inventory/inventory';
 import type { PowerGridTuning } from '../sim/power/powerGrid';
-import type { StreamConfig } from '../sim/salvage/debrisField';
+import type { FireTuning } from '../sim/fire/fire';
+import type { StreamConfig, StreamGrowth } from '../sim/salvage/debrisField';
 import type { GlintTuning } from '../sim/salvage/glint';
 import type { SalvageTuning } from '../sim/salvage/tuning';
 import type { ParentTuning } from '../sim/storyteller/parent';
@@ -43,6 +44,9 @@ export const GAME_STREAM: Partial<StreamConfig> = {
   spawnLine: { ax: -42, az: -13, bx: -42, bz: 13 },
   maxDebris: 24,
 };
+
+/** At full Core Reach (56 tiles) the band is 40 tiles either side instead of 13. */
+export const STREAM_GROWTH: StreamGrowth = { fromRange: 20, width: 0.75, out: 0.4 };
 
 /** Glinting debris (T117): rare prizes for the player's own beam. At ~8.5 pieces a minute, 1 in 200 is about one per 24 min. */
 export const GLINT_TUNING: GlintTuning = {
@@ -130,8 +134,8 @@ export const DRONE_TUNING: DroneTuning = {
   thinkIntervalTicks: 10,
   avoidTicks: 200,
   pathRequestsPerTick: 8,
-  // Default job order: recharge > repair > build > deconstruct > haul > top-up.
-  weights: { recharge: 100, repair: 8, build: 6, deconstruct: 4, haul: 2, topUp: 0.5 },
+  // Default job order: recharge > douse a fire > repair > build > deconstruct > haul > top-up.
+  weights: { recharge: 100, douse: 40, repair: 8, build: 6, deconstruct: 4, haul: 2, topUp: 0.5 },
   distanceFalloff: 40,
   candidatesPerCategory: 6,
   chargerQueuePenalty: 6,
@@ -252,6 +256,20 @@ export const LOG_TUNING: LogTuning = {
   recordFactor: 1.2,
 };
 
+/** Fire (T143): a setback. Left alone a building burns out in about 100 s; one drone puts a fresh fire out in seconds. */
+export const FIRE_TUNING: FireTuning = {
+  startHeat: 0.3,
+  heatRate: 0.025,
+  burnSeconds: 90,
+  spreadSeconds: 25,
+  spreadGap: 1,
+  o2Use: 0.05,
+  minO2: 0.03,
+  wetSeconds: 20,
+  dronesPerFire: 2,
+  repairFactor: 0.4,
+};
+
 /** Smelters, fabricators, combustion generators and recyclers (T104–T106, T109). Per-building numbers are def stats. */
 export const PRODUCTION_TUNING: ProductionTuning = {
   /** Logistics priority (0..10) of machine input requests: below blueprints (5), so building comes first. */
@@ -360,6 +378,7 @@ export interface GameOptions {
   tuning?: Partial<SalvageTuning>;
   stream?: Partial<StreamConfig>;
   glint?: Partial<GlintTuning>;
+  fire?: Partial<FireTuning>;
   storyteller?: Partial<StorytellerConfig>;
   /** Parent tests and lines; `voice` replaces the whole voice tuning when given. */
   parent?: Partial<ParentTuning>;

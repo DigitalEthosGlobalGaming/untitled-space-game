@@ -16,6 +16,8 @@ import type { CameraRig } from '../render/cameraRig';
 
 /** Display refresh period of the open panel (~4 Hz). */
 const DISPLAY_REFRESH_MS = 250;
+/** Which sections are collapsed (T141): a UI preference, kept across reloads and scenes. */
+const FOLDERS_KEY = 'jev.debug.folders';
 
 export interface DebugStats {
   fps: number;
@@ -37,6 +39,7 @@ export class DebugPanel {
   /** Unlock timeline (T118): when each new thing first happened in this run. */
   private readonly timelineEl: HTMLPreElement;
   private visible = false;
+  private restored = false;
   private t = 0;
   /** The single display-refresh timer (runs only while the panel is open). */
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -192,7 +195,34 @@ export class DebugPanel {
     this.timelineEl.className = 'debug-jobs';
     tf.$children.append(this.timelineEl);
     tf.close();
+    this.gui.onOpenClose(() => this.saveFolders());
     this.gui.hide();
+  }
+
+  private folders(): [string, GUI][] {
+    return [['', this.gui], ...this.gui.foldersRecursive().map((f): [string, GUI] => [f._title, f])];
+  }
+
+  /** Only what the player does counts, not folders set up closed. */
+  private saveFolders(): void {
+    if (!this.visible || !this.restored) return;
+    try {
+      localStorage.setItem(FOLDERS_KEY, JSON.stringify(Object.fromEntries(this.folders().map(([k, f]) => [k, f._closed]))));
+    } catch {
+      // No storage: sections just start as built.
+    }
+  }
+
+  /** On first showing: by then every tool has added its folder. */
+  private restoreFolders(): void {
+    if (this.restored) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? '{}') as Record<string, unknown>;
+      for (const [k, f] of this.folders()) if (typeof saved[k] === 'boolean') f.open(!saved[k]);
+    } catch {
+      // Unreadable: keep the defaults.
+    }
+    this.restored = true;
   }
 
   /** Refresh live stats and the job list (a few times a second while visible). */
@@ -239,6 +269,7 @@ export class DebugPanel {
     this.visible = !this.visible;
     if (this.visible) {
       this.gui.show();
+      this.restoreFolders();
       this.refresh();
       this.refreshTimer ??= setInterval(() => this.refresh(), DISPLAY_REFRESH_MS);
     } else {

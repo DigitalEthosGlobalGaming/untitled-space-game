@@ -8,14 +8,14 @@
  * - Derelict: dashed predicted path entry -> exit with a pulsing entry ring while it is due; once
  *   it arrives a gold ring on the hulk, a red ring that swells with beam overload; caught = gold
  *   burst ring, left = the path fades.
- * - Surge (T99, T112): warning = crackling sparks and a flickering model on the warned generator,
- *   and in its last seconds the station lights and the Core halo stutter (`lightDip`). The trip:
- *   a white-hot burst, camera shake, a bloom flash (`bloomBoost`), the lights dip, and an electric
- *   pulse runs out along the floor power reaches (TileTint ripple, path distance from the
- *   generator), so it reads even with the generator off screen. While out: the generator sparks,
- *   smokes and blinks a red light; shed buildings stutter and go dark one by one in shed order
- *   (BuildingsView cascade). Recovery: a green power-up sweep along the grid, buildings relight
- *   outward from the generator, each with a small pop.
+ * - Surge (T99, T112, T145): warning = arcs crawl over the warned generator, faster as the trip
+ *   nears, and in the last seconds the station lights and the Core halo stutter (`lightDip`). The
+ *   trip: lightning runs out from the generator along the power links, node to node, then jumps to
+ *   the buildings that lose power, with sparks where it lands; camera shake, a bloom flash
+ *   (`bloomBoost`), a pulse along the floor power reaches (TileTint, path distance), so it reads
+ *   even with the generator off screen. While out: the generator arcs, smokes and blinks a red
+ *   light; shed buildings stutter and go dark one by one in shed order (BuildingsView cascade).
+ *   Recovery: a green sweep along the grid, buildings relight outward, each with a small spark.
  */
 import * as THREE from 'three';
 import type { Game } from '../../game/game';
@@ -29,12 +29,12 @@ import type { Particles } from '../effects/particles';
 import { Ring, RingPool } from '../effects/rings';
 import { footprintBox } from '../footprints';
 import { closestOnSegment } from '../../ui/story/storyLogic';
+import type { WorldFx } from '../effects/worldFx';
 import type { BuildingsView } from './buildingsView';
 import type { DebrisView } from './debrisView';
 
 const STORM_RED = 0xff4a32;
 const GOLD = 0xffc95a;
-const CYAN = 0x5fe3ff;
 const OVERLOAD_RED = 0xff3b30;
 const MAX_STREAKS = 180;
 /** Streaks alive while warned / per unit intensity while active. */
@@ -66,6 +66,11 @@ const SURGE_SHAKE = 0.42;
 const SURGE_RECOVER_CASCADE = 4;
 const SURGE_RED = new THREE.Color(2.6, 0.18, 0.1);
 const MAX_BEACONS = 4;
+/** Seconds an arc of the trip lasts / between one hop along the grid and the next. */
+const SURGE_ARC_LIFE = 0.55;
+const SURGE_HOP = 0.09;
+const ARC_BLUE = 0xa8e6ff;
+const SMOKE = 0x2a2725;
 
 interface Streak {
   alive: boolean;
@@ -175,6 +180,7 @@ export class StoryView {
   private readonly debris: DebrisView;
   private readonly buildings: BuildingsView;
   private readonly particles: Particles;
+  private readonly fx: WorldFx;
   private readonly flashes: Flashes;
   private readonly rig: CameraRig;
   private readonly streaks: Streaks;
@@ -216,11 +222,12 @@ export class StoryView {
   /** Reduce-flash accessibility (mirrors the renderer's toggle). */
   reduceFlash = false;
 
-  constructor(scene: THREE.Scene, game: Game, deps: { debris: DebrisView; buildings: BuildingsView; particles: Particles; flashes: Flashes; rig: CameraRig }) {
+  constructor(scene: THREE.Scene, game: Game, deps: { debris: DebrisView; buildings: BuildingsView; particles: Particles; flashes: Flashes; fx: WorldFx; rig: CameraRig }) {
     this.game = game;
     this.debris = deps.debris;
     this.buildings = deps.buildings;
     this.particles = deps.particles;
+    this.fx = deps.fx;
     this.flashes = deps.flashes;
     this.rig = deps.rig;
     this.streaks = new Streaks(scene);
@@ -269,16 +276,11 @@ export class StoryView {
       ev.on('power.surge', (e) => {
         const s = this.trackSurge(e.uid, e.eid, e.x, e.z);
         s.hitAt = this.stime;
-        const c = s;
         const y = Math.max(0.8, s.h * 0.7);
-        this.flashes.spawn(c.x, y, c.z, 0xffffff, 3.2, 0.18, this.fi(7), 1.4);
-        this.flashes.spawn(c.x, 1, c.z, 0xfff1c8, 5, 0.45, this.fi(4), 1.8);
-        this.flashes.spawn(c.x, 0.6, c.z, CYAN, 8, 0.6, this.fi(2), 1.5);
-        this.particles.burst(c.x, y, c.z, { count: 60, color: 0xffd27a, intensity: 5, speed: [3, 10], life: [0.2, 0.7], size: [0.05, 0.13], lift: 0.7, drag: 2.5 });
-        this.particles.burst(c.x, y, c.z, { count: 28, color: 0xcff8ff, intensity: 4.5, speed: [2, 6], life: [0.1, 0.35], size: [0.04, 0.1], drag: 4 });
-        this.particles.burst(c.x, y, c.z, { count: 14, color: 0x6a6460, intensity: 0.5, speed: [0.5, 1.8], life: [1, 2], size: [0.3, 0.6], lift: 1.6, drag: 1.2 });
-        this.expanding.push({ x: c.x, z: c.z, age: 0, life: 0.45, color: 0xfff1c8, r: 4 });
-        this.expanding.push({ x: c.x, z: c.z, age: -0.08, life: 0.8, color: CYAN, r: 7 });
+        this.fx.sparks.burst(s.x, y, s.z, { count: 110, color: 0xffd27a, intensity: 5, speed: [3, 9], life: [0.4, 1.2], up: 0.6, width: 0.022 });
+        this.fx.sparks.burst(s.x, y, s.z, { count: 40, color: ARC_BLUE, intensity: 5, speed: [2, 6], life: [0.15, 0.4], up: 0.4 });
+        for (let i = 0; i < 8; i++) this.fx.smoke.puff(s.x, y, s.z, { color: SMOKE, alpha: 0.55, size: [0.3, 1.6], life: [1.2, 2.2], vy: 1.1, jitter: 0.8 });
+        this.chainLightning(e.eid, s.x, y, s.z);
         this.rig.addTraumaLimited('surge', SURGE_SHAKE, 0.15, SURGE_SHAKE + 0.05);
         this.bloomBoost = Math.max(this.bloomBoost, SURGE_BLOOM_HIT * (this.reduceFlash ? 0.3 : 1));
         this.firePulse(e.eid, SURGE_PULSE_COLOR, SURGE_PULSE_SPEED);
@@ -289,9 +291,7 @@ export class StoryView {
         if (!e.restored) return;
         const c = s.uid === e.uid ? s : this.genCentre(e.eid, NaN, NaN);
         if (!Number.isFinite(c.x)) return;
-        this.flashes.spawn(c.x, 0.8, c.z, CYAN, 3, 0.5, this.fi(3.5));
-        this.particles.burst(c.x, 0.6, c.z, { count: 24, color: CYAN, intensity: 3, speed: [0.8, 3], life: [0.3, 0.8], size: [0.06, 0.12], lift: 0.9 });
-        this.expanding.push({ x: c.x, z: c.z, age: 0, life: 0.9, color: 0x6dffa8, r: 5 });
+        this.fx.sparks.burst(c.x, 0.8, c.z, { count: 30, color: 0x8dffc0, intensity: 3.5, speed: [1, 3], life: [0.4, 0.9], up: 0.9 });
         this.rig.addTraumaLimited('surge', 0.08, 0.15, SURGE_SHAKE + 0.05);
         this.bloomBoost = Math.max(this.bloomBoost, SURGE_BLOOM_RECOVER * (this.reduceFlash ? 0.3 : 1));
         this.firePulse(e.eid, SURGE_SWEEP_COLOR, SURGE_SWEEP_SPEED);
@@ -473,7 +473,7 @@ export class StoryView {
           const b = this.beacons[beacon++]!;
           const on = Math.sin(this.time * 7) > -0.2 ? 1 : 0.15;
           b.position.set(s.x, s.h + 0.35, s.z);
-          b.scale.setScalar(0.9 + 0.25 * on);
+          b.scale.setScalar(0.34 + 0.06 * on);
           b.material.color.copy(SURGE_RED).multiplyScalar(on * (this.reduceFlash ? 0.6 : 1));
           b.visible = true;
         }
@@ -486,26 +486,13 @@ export class StoryView {
         }
       }
       if (spark) {
-        const jx = s.x + (Math.random() - 0.5) * 1.2;
-        const jz = s.z + (Math.random() - 0.5) * 1.2;
-        if (warn) {
-          this.particles.burst(jx, 1, jz, { count: 8, color: 0xcff8ff, intensity: 4, speed: [1.5, 4], life: [0.08, 0.25], size: [0.03, 0.07], drag: 4 });
-          this.flashes.spawn(jx, 1, jz, CYAN, 0.9, 0.08, this.fi(3));
-        } else this.particles.burst(jx, 0.9, jz, { count: 5, color: 0xffa040, intensity: 3, speed: [0.8, 2.5], life: [0.15, 0.4], size: [0.03, 0.07], lift: 0.5, drag: 3 });
+        this.casingArc(s, warn ? 1 : 0.7);
+        if (warn) this.fx.sparks.burst(s.x + (Math.random() - 0.5) * 1.2, s.h * 0.8, s.z + (Math.random() - 0.5) * 1.2, { count: 7, color: ARC_BLUE, intensity: 4, speed: [1, 3], life: [0.15, 0.4], up: 0.5 });
       }
-      if (smoke && !warn) {
-        // Out: a smoke puff, and now and then an arc across the casing.
-        this.particles.burst(s.x, s.h * 0.8, s.z, { count: 4, color: 0x5d5853, intensity: 0.45, speed: [0.2, 0.7], life: [1.2, 2.2], size: [0.3, 0.6], lift: 2.2, drag: 1 });
-        if (Math.random() < 0.35) {
-          const jx = s.x + (Math.random() - 0.5) * 1.4;
-          const jz = s.z + (Math.random() - 0.5) * 1.4;
-          this.flashes.spawn(jx, s.h * 0.6, jz, 0xcff8ff, 1.3, 0.1, this.fi(4));
-          this.particles.burst(jx, s.h * 0.6, jz, { count: 12, color: 0xcff8ff, intensity: 4, speed: [2, 5], life: [0.08, 0.25], size: [0.03, 0.07], drag: 4 });
-        }
-      }
+      if (smoke && !warn) this.fx.smoke.puff(s.x + (Math.random() - 0.5) * 0.6, s.h * 0.85, s.z, { color: SMOKE, alpha: 0.5, size: [0.25, 1.3], life: [1.4, 2.4], vy: 1, jitter: 0.2 });
     }
-    if (spark) this.sparkT = flicker.length > 0 ? 0.08 + Math.random() * 0.22 : 0.5 + Math.random() * 0.8;
-    if (smoke) this.smokeT = 0.35 + Math.random() * 0.6;
+    if (spark) this.sparkT = flicker.length > 0 ? 0.08 + Math.random() * 0.22 : 0.35 + Math.random() * 0.8;
+    if (smoke) this.smokeT = 0.15 + Math.random() * 0.2;
     for (let i = beacon; i < MAX_BEACONS; i++) this.beacons[i]!.visible = false;
     this.buildings.setFlicker(flicker);
 
@@ -520,6 +507,61 @@ export class StoryView {
     this.lightDip = this.reduceFlash ? dip * 0.35 : dip;
     this.bloomBoost = Math.max(0, this.bloomBoost - SURGE_BLOOM_DECAY * dt);
     this.updatePulse(dt);
+  }
+
+  /** A short arc from one edge of the generator's casing to another, over its top. */
+  private casingArc(s: { x: number; z: number; h: number }, k: number): void {
+    const a = Math.random() * Math.PI * 2;
+    const b = a + 1.2 + Math.random() * 2.4;
+    const at = (t: number, y: number) => ({ x: s.x + Math.cos(t) * 0.95, y, z: s.z + Math.sin(t) * 0.95 });
+    this.fx.arcs.strike(at(a, s.h * (0.2 + 0.7 * Math.random())), at(b, s.h * (0.6 + 0.5 * Math.random())), { life: 0.12 + Math.random() * 0.12, width: 0.02 * (0.6 + k), intensity: 3.5 * k, jag: 0.2 });
+  }
+
+  /**
+   * The trip: lightning from the generator to the nearest power node of its grid, on along the
+   * links, and from each node to the buildings around it, one hop after another.
+   */
+  private chainLightning(gen: number, x: number, y: number, z: number): void {
+    const g = this.game;
+    const net = g.power.networkOf(gen)?.id ?? -1;
+    if (net < 0) return;
+    const at = new Map<number, { x: number; y: number; z: number }>();
+    for (const n of g.power.nodes()) {
+      const fp = n.network === net ? g.station.grid.getBuilding(n.id) : undefined;
+      if (!fp) continue;
+      const b = footprintBox(g, fp, 0, n.id);
+      at.set(n.id, { x: b.x, y: b.height * 0.9, z: b.z });
+    }
+    const from = { x, y, z };
+    const d2 = (p: { x: number; z: number }, q: { x: number; z: number }): number => (p.x - q.x) ** 2 + (p.z - q.z) ** 2;
+    const start = [...at.entries()].sort((p, q) => d2(p[1], from) - d2(q[1], from))[0];
+    if (!start) return;
+    const land = (p: { x: number; y: number; z: number }, n: number) => (): void => this.fx.sparks.burst(p.x, p.y, p.z, { count: n, color: ARC_BLUE, intensity: 4.5, speed: [1.5, 4.5], life: [0.25, 0.7], up: 0.5 });
+    const hop = new Map([[start[0], 1]]);
+    this.fx.arcs.strike(from, start[1], { life: SURGE_ARC_LIFE, width: 0.05, intensity: 5, onStrike: land(start[1], 16) });
+    const links = g.power.links();
+    const queue = [start[0]];
+    for (const id of queue) {
+      for (const [a, b] of links) {
+        const next = a === id ? b : b === id ? a : -1;
+        const to = at.get(next);
+        if (!to || hop.has(next)) continue;
+        hop.set(next, hop.get(id)! + 1);
+        queue.push(next);
+        this.fx.arcs.strike(at.get(id)!, to, { life: SURGE_ARC_LIFE, width: 0.045, intensity: 4.5, delay: hop.get(id)! * SURGE_HOP, onStrike: land(to, 14) });
+      }
+    }
+    // Then from the nearest node to each building on the grid.
+    for (const eid of g.power.buildings()) {
+      if (eid === gen || at.has(eid) || g.power.networkOf(eid)?.id !== net) continue;
+      const fp = g.station.grid.getBuilding(eid);
+      if (!fp) continue;
+      const box = footprintBox(g, fp, 0, eid);
+      const to = { x: box.x, y: box.height * 0.8, z: box.z };
+      let near = start[0];
+      for (const id of hop.keys()) if (d2(at.get(id)!, to) < d2(at.get(near)!, to)) near = id;
+      this.fx.arcs.strike(at.get(near)!, to, { life: SURGE_ARC_LIFE * 0.7, width: 0.028, intensity: 3.5, delay: hop.get(near)! * SURGE_HOP + Math.random() * 0.1, onStrike: land(to, 9) });
+    }
   }
 
   /** The surge being shown: (re)fill it for `uid` (centre + model height cached per surge). */
@@ -626,11 +668,9 @@ export class StoryView {
   /** A building caught up with the sim in the cascade: a dying spark, or a power-up pop. */
   private cascadeStep(x: number, z: number, off: boolean): void {
     if (off) {
-      this.particles.burst(x, 0.7, z, { count: 6, color: 0xffa040, intensity: 3, speed: [0.8, 2.2], life: [0.12, 0.3], size: [0.03, 0.06], drag: 3 });
-      this.flashes.spawn(x, 0.7, z, 0xffb070, 0.9, 0.12, this.fi(2));
+      this.fx.sparks.burst(x, 0.8, z, { count: 9, color: 0xffa040, intensity: 3.5, speed: [1, 2.8], life: [0.25, 0.6], up: 0.6 });
     } else {
-      this.flashes.spawn(x, 0.6, z, 0x6dffd8, 1.4, 0.3, this.fi(2.2));
-      this.particles.burst(x, 0.5, z, { count: 6, color: CYAN, intensity: 2.5, speed: [0.5, 1.5], life: [0.25, 0.5], size: [0.05, 0.09], lift: 0.8 });
+      this.fx.sparks.burst(x, 0.7, z, { count: 8, color: 0x8dffe0, intensity: 3, speed: [0.8, 2], life: [0.3, 0.6], up: 0.9 });
     }
   }
 }

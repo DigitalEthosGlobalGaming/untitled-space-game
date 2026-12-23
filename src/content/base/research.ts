@@ -177,14 +177,14 @@ export const RESEARCH = [
     branch: 'Salvage',
     prerequisites: ['salvage_collectors'],
     layout: { lane: -1.8 },
-    description: 'The Core’s beam reaches 4 tiles further and its catch ring widens.',
+    description: 'The Core’s beam reaches 8 tiles further, debris passes further out and its catch ring widens.',
     cost: [
       { item: 'data_core', qty: 1 },
       { item: 'scrap_plate', qty: 8 },
       { item: 'wire', qty: 2 },
     ],
     modifiers: [
-      { stat: 'beamRange', op: 'add', value: 4, scope: CORE },
+      { stat: 'beamRange', op: 'add', value: 8, scope: CORE },
       { stat: 'catchRadius', op: 'add', value: 0.5, scope: CORE },
     ],
   }),
@@ -194,7 +194,7 @@ export const RESEARCH = [
     branch: 'Salvage',
     prerequisites: ['core_reach_1'],
     layout: { lane: -1.8 },
-    description: 'The Core’s beam reaches another 6 tiles and its catch ring widens again.',
+    description: 'The Core’s beam reaches another 12 tiles, with debris to match, and its catch ring widens again.',
     cost: [
       { item: 'data_core', qty: 2 },
       { item: 'scrap_plate', qty: 16 },
@@ -202,7 +202,7 @@ export const RESEARCH = [
       { item: 'circuit', qty: 1 },
     ],
     modifiers: [
-      { stat: 'beamRange', op: 'add', value: 6, scope: CORE },
+      { stat: 'beamRange', op: 'add', value: 12, scope: CORE },
       { stat: 'catchRadius', op: 'add', value: 0.5, scope: CORE },
     ],
   }),
@@ -212,7 +212,7 @@ export const RESEARCH = [
     branch: 'Salvage',
     prerequisites: ['core_reach_2'],
     layout: { lane: -1.8 },
-    description: 'The Core’s beam reaches another 8 tiles and its catch ring widens once more.',
+    description: 'The Core’s beam reaches another 16 tiles, with debris to match, and its catch ring widens once more.',
     cost: [
       { item: 'data_core', qty: 5 },
       { item: 'scrap_plate', qty: 20 },
@@ -220,7 +220,7 @@ export const RESEARCH = [
       { item: 'gear', qty: 3 },
     ],
     modifiers: [
-      { stat: 'beamRange', op: 'add', value: 8, scope: CORE },
+      { stat: 'beamRange', op: 'add', value: 16, scope: CORE },
       { stat: 'catchRadius', op: 'add', value: 0.5, scope: CORE },
     ],
   }),
@@ -506,6 +506,20 @@ export const RESEARCH = [
       { item: 'iron', qty: 4 },
     ],
     unlocks: { buildings: ['airlock'] },
+  }),
+  defineResearch({
+    id: 'oxygen_generation',
+    name: 'Oxygen Generation',
+    branch: 'Construction',
+    prerequisites: ['airlocks'],
+    description: 'Unlocks the O2 Generator: fills the room it stands in with oxygen for as long as it has power.',
+    cost: [
+      { item: 'data_core', qty: 3 },
+      { item: 'copper_coil', qty: 2 },
+      { item: 'circuit', qty: 3 },
+      { item: 'iron', qty: 4 },
+    ],
+    unlocks: { buildings: ['o2_generator'] },
   }),
   defineResearch({
     id: 'combustion_power',

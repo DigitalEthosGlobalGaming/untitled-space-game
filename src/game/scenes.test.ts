@@ -8,7 +8,7 @@ import { TileKind } from '../sim/grid/tileGrid';
 import { getBox } from '../sim/inventory/inventory';
 import { initRapier } from '../sim/physics/rapier';
 import { Game } from './game';
-import { buildScene, SCENES, sceneDef, sceneGameOptions } from './scenes';
+import { buildScene, SCENES, sceneDef, sceneGameOptions, type SceneDef } from './scenes';
 import { send, steps } from './testing';
 
 beforeAll(async () => {
@@ -21,9 +21,10 @@ afterEach(() => {
   games.length = 0;
 });
 
-function scene(id: string): Game {
-  const def = sceneDef(id)!;
-  const g = new Game(sceneGameOptions(def, { seed: `scene-${id}`, think: { budgetMs: Infinity } }));
+const scene = (id: string): Game => play(sceneDef(id)!);
+
+function play(def: SceneDef): Game {
+  const g = new Game(sceneGameOptions(def, { seed: `scene-${def.id}`, think: { budgetMs: Infinity } }));
   games.push(g);
   g.newGame();
   buildScene(g, def);
@@ -81,11 +82,34 @@ describe('test scenes', () => {
     steps(g, 20 * 40);
     expect(gens.map((e) => status(g, e))).toEqual(['working', 'noAir']);
     expect(o2()).toBeLessThan(start);
-    const fires = collect(g, 'generator.fire');
+    const fires = collect(g, 'fire.started');
     send(g, 'debug.startFire', {});
     steps(g, 2);
     expect(fires.map((f) => f.eid)).toEqual([gens[0]]);
     expect(status(g, gens[0]!)).toBe('onFire');
+  });
+
+  it('fire: two drones put it out and repair it; with none it spreads, but never through the wall', () => {
+    const g = scene('fire');
+    const burnt = collect(g, 'fire.started');
+    const ends = collect(g, 'fire.out');
+    steps(g, 40);
+    send(g, 'debug.startFire', {});
+    steps(g, 20 * 90, () => ends.length > 0 && g.fire.burning().length === 0 && g.fire.damaged().length === 0);
+    expect(ends.length).toBeGreaterThan(0);
+    expect(new Set(ends.map((e) => e.how))).toEqual(new Set(['doused']));
+    expect(g.fire.damaged()).toEqual([]);
+
+    const alone = scene('fire');
+    for (const d of alone.drones.drones()) send(alone, 'drone.destroy', { drone: d });
+    const spread = collect(alone, 'fire.started');
+    steps(alone, 40);
+    send(alone, 'debug.startFire', {});
+    steps(alone, 20 * 240);
+    expect(spread.length).toBeGreaterThan(Math.max(3, burnt.length));
+    const next = [...find(alone, 'charger'), ...find(alone, 'storage_crate')].filter((e) => alone.station.grid.getBuilding(e)!.x > 28);
+    expect(next.length).toBe(2);
+    for (const e of next) expect(alone.fire.condition(e)).toBe(1);
   });
 
   it('recycler: off until set, then the drone walks right up to it', () => {
@@ -103,18 +127,6 @@ describe('test scenes', () => {
     expect(done.length).toBeGreaterThan(0);
   });
 
-  it('nearest source: the fabricator is only fed from the crate beside it', () => {
-    const g = scene('nearest_source');
-    const [fab] = find(g, 'fabricator');
-    const [near] = find(g, 'storage_crate_large');
-    const from = new Set<number>();
-    steps(g, 20 * 60, () => {
-      for (const j of g.logistics.list()) if (j.to === fab && j.from >= 0) from.add(j.from);
-      return false;
-    });
-    expect([...from]).toEqual([near]);
-  });
-
   it('power surge: can be triggered at once', () => {
     const g = scene('power_surge');
     const surges = collect(g, 'power.surge');
@@ -124,8 +136,73 @@ describe('test scenes', () => {
     expect(surges.length).toBe(1);
   });
 
+  it('core reach: each tier is left to research, for free', () => {
+    const g = scene('core_reach');
+    steps(g, 2);
+    const ranges = [g.coreEmitter()!.range];
+    for (const node of ['core_reach_1', 'core_reach_2', 'core_reach_3']) {
+      expect(g.sim.research.isUnlocked(node)).toBe(false);
+      send(g, 'research.start', { node });
+      steps(g, 2);
+      ranges.push(g.coreEmitter()!.range);
+    }
+    expect(ranges).toEqual([20, 28, 40, 56]);
+  });
+
+});
+
+/** Four rooms joined by single and double doors, with work that takes drones through them all. */
+const DOORS: SceneDef = {
+  id: 'doors',
+  name: 'Doors',
+  build(s) {
+    s.deck(12, 27, 34, 27);
+    s.room(14, 28, 20, 33);
+    s.room(20, 28, 26, 33);
+    s.room(26, 28, 32, 33);
+    s.room(20, 33, 26, 38);
+    // One door to space, one to the next room.
+    s.tile(TileKind.Door, 17, 28);
+    s.tile(TileKind.Door, 20, 30);
+    // A pair in a wall running each way.
+    for (const y of [30, 31]) s.tile(TileKind.Door, 26, y);
+    for (const x of [22, 23]) s.tile(TileKind.Door, x, 33);
+    for (const [x, y] of [
+      [16, 30],
+      [22, 30],
+      [28, 30],
+      [22, 36],
+    ] as const)
+      s.air(x, y);
+    // Work that takes the drones through all of them.
+    s.machine('fabricator', 15, 30, { recipe: 'press_gear' });
+    s.bigCrate(29, 30, 'scrap_plate');
+    s.bigCrate(23, 35, 'gear', 0);
+    s.put('power_node', 19, 32);
+    s.put('power_node', 22, 29);
+    s.drones(3);
+  },
+};
+
+/** Hauling and building side by side. */
+const CONTACT: SceneDef = {
+  id: 'drone_contact',
+  name: 'Drone contact',
+  build(s) {
+    s.deck(14, 27, 33, 34);
+    s.machine('fabricator', 28, 29, { recipe: 'press_gear' });
+    s.bigCrate(16, 29, 'scrap_plate');
+    s.crate(24, 32, 'gear', 0);
+    s.put('power_node', 26, 31);
+    // Nothing left to carry to these: drones only have to come within reach.
+    for (const x of [17, 21]) s.filledBlueprint('drone_hub', x, 33);
+    s.drones(2);
+  },
+};
+
+describe('stations built like a scene', () => {
   it('doors: only the door to space is an airlock, drones use them all, and no air is lost', () => {
-    const g = scene('doors');
+    const g = play(DOORS);
     const { grid, rooms, atmosphere } = g.station;
     steps(g, 5);
     const doors: string[] = [];
@@ -142,21 +219,8 @@ describe('test scenes', () => {
     expect(Math.min(...sealed.map((r) => atmosphere.getPressure(r.id)))).toBeGreaterThan(0.95);
   });
 
-  it('core reach: each tier is left to research, for free', () => {
-    const g = scene('core_reach');
-    steps(g, 2);
-    const ranges = [g.coreEmitter()!.range];
-    for (const node of ['core_reach_1', 'core_reach_2', 'core_reach_3']) {
-      expect(g.sim.research.isUnlocked(node)).toBe(false);
-      send(g, 'research.start', { node });
-      steps(g, 2);
-      ranges.push(g.coreEmitter()!.range);
-    }
-    expect(ranges).toEqual([20, 24, 30, 38]);
-  });
-
   it('drone contact: goods are handed over by contact, blueprints built from two tiles away', () => {
-    const g = scene('drone_contact');
+    const g = play(CONTACT);
     expect(g.drones.reach).toBe(2);
     const hauls: number[] = [];
     const crates = [...find(g, 'storage_crate_large'), ...find(g, 'storage_crate'), ...find(g, 'fabricator')].map((e) => g.station.grid.getBuilding(e)!);

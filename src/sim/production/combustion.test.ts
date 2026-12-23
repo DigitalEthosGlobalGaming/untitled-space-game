@@ -79,22 +79,22 @@ describe('combustion generator (T106)', () => {
     const { g, gen } = setup(0.4);
     g.sim.modifiers.add('test', [
       { stat: 'fireChancePerMin', op: 'add', value: 1, scope: { kind: 'def', id: 'combustion_generator' } },
-      { stat: 'fireSeconds', op: 'mul', value: 0.1, scope: { kind: 'def', id: 'combustion_generator' } },
     ]);
-    const fires = collect(g, 'generator.fire');
-    const out = collect(g, 'generator.fireOut');
+    const fires = collect(g, 'fire.started');
+    const out = collect(g, 'fire.out');
     getBox(g.sim.world, gen, 'input')!.items.fuel_cell = 3;
     steps(g, 3);
-    expect(fires.map((f) => [f.eid, f.cause, f.seconds])).toEqual([[gen, 'lowO2', 3]]);
+    expect(fires.map((f) => [f.eid, f.cause])).toEqual([[gen, 'lowO2']]);
     const info = g.production.machineInfo(gen)!;
     expect(info.status).toBe('onFire');
-    expect(info.onFire).toBe(true);
-    expect(info.fireSecondsLeft).toBeGreaterThan(2.5);
+    expect(info.current).toBe(null);
     steps(g, 2);
     expect(generation(g, gen)).toBe(0);
-    steps(g, 60, () => out.length > 0);
-    expect(out.length).toBe(1);
-    expect(g.production.machineInfo(gen)!.onFire).toBe(false);
+    // It has little air to burn: that runs out before the generator does.
+    steps(g, 20 * 90, () => out.length > 0);
+    expect(new Set(out.map((o) => o.how))).toEqual(new Set(['air']));
+    expect(g.fire.isBurning(gen)).toBe(false);
+    expect(g.fire.condition(gen)).toBeLessThan(1);
   });
 
   it('fire rolls come from the seeded RNG: same seed, same fires', () => {
@@ -103,7 +103,7 @@ describe('combustion generator (T106)', () => {
       g.sim.modifiers.add('test', [{ stat: 'fireChancePerMin', op: 'add', value: 0.9, scope: { kind: 'def', id: 'combustion_generator' } }]);
       getBox(g.sim.world, gen, 'input')!.items.fuel_cell = 3;
       const ticks: number[] = [];
-      g.sim.events.on('generator.fire', (_p, e) => void ticks.push(e.tick));
+      g.sim.events.on('fire.started', (_p, e) => void ticks.push(e.tick));
       steps(g, 20 * 40);
       return ticks;
     };

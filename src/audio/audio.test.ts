@@ -148,7 +148,7 @@ describe('station sound rules (T107)', () => {
 
   it('station events have sounds', () => {
     expect(cueFor('atmo.breach', { room: 1, tile: 0, x: 1, z: 2, pressure: 1 })?.sound).toBe('airBreach');
-    expect(cueFor('generator.fire', { eid: 1, x: 0, z: 0, cause: 'overload', seconds: 10 })?.sound).toBe('generatorFire');
+    expect(cueFor('fire.started', { eid: 1, x: 0, z: 0, cause: 'overload' })?.sound).toBe('generatorFire');
     expect(cueFor('smelter.smelted', { eid: 1, item: 'scrap_plate', outputs: [], x: 0, z: 0 })?.sound).toBe('smelted');
   });
 });

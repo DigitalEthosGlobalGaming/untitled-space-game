@@ -7,7 +7,8 @@ import * as THREE from 'three';
 import type { Game } from '../../game/game';
 import { shapeRadius } from '../../sim/salvage/types';
 import type { Beams } from '../effects/beams';
-import { glowTexture, type Flashes } from '../effects/flashes';
+import type { Flashes } from '../effects/flashes';
+import type { WorldFx } from '../effects/worldFx';
 import type { Particles } from '../effects/particles';
 import { Ring } from '../effects/rings';
 import { ITEM_COLORS } from '../itemIcons';
@@ -17,8 +18,20 @@ const CYAN = 0x5fe3ff;
 const GOLD = 0xffd66b;
 /** Seconds the tug's beam flash is on screen. */
 const TUG_FLASH = 0.18;
-/** Seconds between two sparkles around a glinting piece. */
-const SPARKLE_EVERY = 0.09;
+/** Facets of a glinting piece that catch the light in turn, and seconds each glint lasts. */
+const GLINTS = 7;
+const GLINT_LIFE = 0.55;
+/** Seconds between two motes shed by a glinting piece. */
+const MOTE_EVERY = 0.12;
+
+interface Glint {
+  sprite: THREE.Sprite;
+  /** Where on the piece (unit sphere, turns with it), age and size. */
+  a: number;
+  up: number;
+  age: number;
+  size: number;
+}
 
 interface TugFlash {
   eid: number;
@@ -51,6 +64,7 @@ export interface CatchViewDeps {
   debris: DebrisView;
   particles: Particles;
   flashes: Flashes;
+  fx: WorldFx;
 }
 
 export class CatchView {
@@ -62,14 +76,16 @@ export class CatchView {
   private readonly deps: CatchViewDeps;
   private readonly tugs: TugFlash[] = [];
   private readonly coolRing: Ring;
-  private readonly glow: THREE.Sprite;
-  private readonly star: THREE.Sprite;
+  private readonly glints: Glint[] = [];
+  /** The long flare now and then, to spot it from far off. */
+  private readonly flare: THREE.Sprite;
+  /** Stars thrown out when one is caught. */
+  private readonly thrown: { sprite: THREE.Sprite; x: number; y: number; z: number; vx: number; vy: number; vz: number; age: number; life: number }[] = [];
   private readonly gold = new THREE.Color(GOLD);
   private readonly pale = new THREE.Color(0xc8f6ff);
-  private readonly c = new THREE.Color();
   private readonly to = new THREE.Vector3();
   private readonly offs: (() => void)[];
-  private sparkleT = 0;
+  private moteT = 0;
   /** Cooldown as drawn (the sim's steps at 20 Hz, smoothed). */
   private coolShown = 0;
 
@@ -84,8 +100,10 @@ export class CatchView {
       scene.add(s);
       return s;
     };
-    this.glow = sprite(glowTexture());
-    this.star = sprite(starTexture());
+    const star = starTexture();
+    this.flare = sprite(star);
+    for (let i = 0; i < GLINTS; i++) this.glints.push({ sprite: sprite(star), a: 0, up: 0, age: (i / GLINTS) * -GLINT_LIFE * 2, size: 1 });
+    for (let i = 0; i < 14; i++) this.thrown.push({ sprite: sprite(star), x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 1, life: 0 });
     const ev = game.sim.events;
     this.offs = [ev.on('beam.tugged', (e) => this.tugged(e)), ev.on('salvage.jackpot', (e) => this.jackpot(e))];
   }
@@ -120,11 +138,14 @@ export class CatchView {
   }
 
   private jackpot(e: { item: string; x: number; z: number }): void {
-    const { particles, flashes } = this.deps;
-    flashes.spawn(e.x, 0.8, e.z, GOLD, 5, 0.7, this.flash(4), 1.8);
-    flashes.spawn(e.x, 0.9, e.z, 0xffffff, 1.8, 0.25, this.flash(5), 1.4);
-    particles.burst(e.x, 0.6, e.z, { count: 60, color: GOLD, intensity: this.flash(4.5), speed: [2, 8], life: [0.6, 1.5], size: [0.1, 0.26], lift: 0.9, drag: 2.2 });
-    particles.burst(e.x, 0.6, e.z, { count: 26, color: ITEM_COLORS[e.item] ?? CYAN, intensity: this.flash(3), speed: [1, 4], life: [0.9, 1.8], size: [0.12, 0.24], lift: 1.2, drag: 1.8 });
+    const { sparks } = this.deps.fx;
+    sparks.burst(e.x, 0.6, e.z, { count: 90, color: GOLD, intensity: this.flash(5), speed: [3, 9], life: [0.6, 1.5], up: 0.65, width: 0.026 });
+    sparks.burst(e.x, 0.6, e.z, { count: 40, color: ITEM_COLORS[e.item] ?? CYAN, intensity: this.flash(4), speed: [1.5, 5], life: [0.7, 1.4], up: 0.85 });
+    for (const t of this.thrown) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 1.5 + Math.random() * 3;
+      Object.assign(t, { x: e.x, y: 0.7, z: e.z, vx: Math.cos(a) * v, vy: 1.5 + Math.random() * 3, vz: Math.sin(a) * v, age: 0, life: 0.8 + Math.random() * 0.7 });
+    }
   }
 
   /** Brighten glinting pieces (call before the debris view draws). */
@@ -152,46 +173,69 @@ export class CatchView {
     if (hp && hd && this.coolShown > 0.02) this.coolRing.set(hp.x, hp.z, shapeRadius(hd.def.shape) + 0.45 + 0.9 * this.coolShown, CYAN, 0.35 + 0.5 * (1 - this.coolShown), 0, 0.05);
     else this.coolRing.hide();
 
-    this.updateGlint(dt, time, paused);
+    this.updateGlint(paused ? 0 : dt, time);
+    this.updateThrown(paused ? 0 : dt);
   }
 
-  private updateGlint(dt: number, time: number, paused: boolean): void {
+  /** The piece itself sparkles: facets flash one after another, turning with it; motes fall behind. */
+  private updateGlint(dt: number, time: number): void {
     const d = this.game.salvage.field.list.find((o) => o.prize);
     const p = d && this.deps.debris.poses.get(d.id);
-    this.glow.visible = this.star.visible = !!p;
-    if (!d || !p) return;
-    const r = shapeRadius(d.def.shape);
     const calm = this.reduceFlash;
-    const slow = 0.5 + 0.5 * Math.sin(time * (calm ? 1.2 : 2.6));
-    this.c.copy(this.gold).lerp(this.pale, slow);
-    this.glow.position.set(p.x, 0.5, p.z);
-    this.glow.scale.setScalar(r * 3.6 + 1 + 0.5 * slow);
-    (this.glow.material as THREE.SpriteMaterial).color.copy(this.c).multiplyScalar(calm ? 0.7 : 0.8 + 0.5 * slow);
-    // The twinkle: short bright glints off one edge, then the other (a steady star with reduced flash).
-    const beat = time * 0.9;
-    const twinkle = calm ? 0.6 : Math.pow(Math.max(0, Math.sin((beat % 1) * Math.PI)), 6);
-    const side = Math.floor(beat) % 2 === 0 ? 1 : -1;
-    this.star.position.set(p.x + side * r * 0.45, 0.9 + r, p.z - r * 0.3);
-    this.star.scale.setScalar(0.3 + 2.4 * twinkle);
-    const star = this.star.material as THREE.SpriteMaterial;
-    star.rotation = calm ? 0 : beat * 0.8;
-    star.color.copy(this.pale).multiplyScalar(calm ? 1 : 3 * twinkle);
+    this.flare.visible = !!p;
+    if (!d || !p) {
+      for (const g of this.glints) g.sprite.visible = false;
+      return;
+    }
+    const r = shapeRadius(d.def.shape);
+    for (const g of this.glints) {
+      g.age += dt * (calm ? 0.4 : 1);
+      if (g.age >= GLINT_LIFE) {
+        g.age = -Math.random() * GLINT_LIFE;
+        g.a = Math.random() * Math.PI * 2;
+        g.up = Math.random();
+        g.size = 0.45 + Math.random() * 0.75;
+      }
+      const on = g.age > 0;
+      g.sprite.visible = on;
+      if (!on) continue;
+      const k = Math.sin((g.age / GLINT_LIFE) * Math.PI) ** 2;
+      const flat = Math.sqrt(1 - g.up * g.up) * r;
+      const a = g.a + time * 0.7;
+      g.sprite.position.set(p.x + Math.cos(a) * flat, 0.35 + g.up * r, p.z + Math.sin(a) * flat);
+      g.sprite.scale.setScalar(g.size * (0.4 + 0.6 * k));
+      const m = g.sprite.material;
+      m.rotation = calm ? 0 : g.a + g.age * 1.6;
+      m.color.copy(g.up > 0.5 ? this.pale : this.gold).multiplyScalar((calm ? 1 : 3) * k);
+    }
+    const beat = (time * 0.55) % 1;
+    const flare = calm ? 0.35 : Math.max(0, Math.sin(Math.min(1, beat * 3.2) * Math.PI)) ** 3;
+    this.flare.position.set(p.x, 0.6 + r, p.z);
+    this.flare.scale.set(0.2 + 3.4 * flare, 0.2 + 2.4 * flare, 1);
+    this.flare.material.rotation = 0;
+    this.flare.material.color.copy(this.pale).lerp(this.gold, 0.35).multiplyScalar(2.4 * flare);
 
-    if (paused) return;
-    this.sparkleT -= dt;
-    if (this.sparkleT > 0) return;
-    this.sparkleT = SPARKLE_EVERY * (calm ? 3 : 1);
+    this.moteT -= dt;
+    if (dt <= 0 || this.moteT > 0) return;
+    this.moteT = MOTE_EVERY * (calm ? 3 : 1);
     const a = Math.random() * Math.PI * 2;
-    const k = r * (0.6 + Math.random() * 0.7);
-    this.deps.particles.burst(p.x + Math.cos(a) * k, 0.4 + Math.random() * 0.7, p.z + Math.sin(a) * k, {
-      count: 1,
-      color: this.c,
-      intensity: calm ? 1.4 : 3.2,
-      speed: [0.1, 0.5],
-      life: [0.5, 1.1],
-      size: [0.1, 0.22],
-      lift: 1,
-      drag: 1,
-    });
+    this.deps.fx.sparks.burst(p.x + Math.cos(a) * r, 0.3 + Math.random() * r, p.z + Math.sin(a) * r, { count: 1, color: Math.random() < 0.6 ? GOLD : 0xc8f6ff, intensity: calm ? 1.5 : 3.5, speed: [0.2, 0.7], life: [0.6, 1.3], up: 0.5, gravity: 0.2, width: 0.016, trail: 0.12 });
+  }
+
+  private updateThrown(dt: number): void {
+    for (const t of this.thrown) {
+      t.age += dt;
+      t.sprite.visible = t.age < t.life;
+      if (!t.sprite.visible) continue;
+      t.vy -= 5 * dt;
+      t.x += t.vx * dt;
+      t.y = Math.max(0.2, t.y + t.vy * dt);
+      t.z += t.vz * dt;
+      const k = 1 - t.age / t.life;
+      t.sprite.position.set(t.x, t.y, t.z);
+      t.sprite.scale.setScalar(0.3 + 0.8 * k);
+      t.sprite.material.rotation = t.age * 5;
+      t.sprite.material.color.copy(this.gold).multiplyScalar(this.flash(3) * k);
+    }
   }
 }

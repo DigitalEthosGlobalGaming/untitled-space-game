@@ -23,6 +23,9 @@ export interface BuildGroup {
   entries: BuildEntry[];
 }
 
+/** Listed before the rest of their group; otherwise the menu follows the order of the defs. */
+const FIRST = new Set(['collector']);
+
 const TILE_ORDER: Record<string, number> = { floor: 0, wall: 1, door: 2, airlock: 3 };
 
 export function buildCatalog(game: Game): BuildEntry[] {
@@ -30,7 +33,7 @@ export function buildCatalog(game: Game): BuildEntry[] {
     .all()
     .filter((d) => d.id !== 'core' && !d.unbuildable && !d.placeholder && d.buildCost.length > 0);
   const tiles = defs.filter((d) => d.tile).sort((a, b) => (TILE_ORDER[a.tile!] ?? 9) - (TILE_ORDER[b.tile!] ?? 9));
-  const others = defs.filter((d) => !d.tile);
+  const others = defs.filter((d) => !d.tile).sort((a, b) => Number(FIRST.has(b.id)) - Number(FIRST.has(a.id)));
   const out: BuildEntry[] = [];
   for (const d of tiles) {
     if (d.tile === 'floor') out.push({ key: d.id, def: d, label: d.name, brush: 'rect', group: groupOf(d) });

@@ -157,6 +157,7 @@ function removeEntities(snap: SaveSnapshot, gone: ReadonlySet<number>): void {
   keep(construction, 'siteSettings', pair);
   keep(rec(s.breach), 'ejecta', pair);
   keep(rec(s.power), 'outages', pair);
+  keep(rec(s.fire), 'buildings', pair);
 
   const thinker = (key: string): boolean => !gone.has(Number(key.slice(key.lastIndexOf(':') + 1)));
   const think = rec(s.think);

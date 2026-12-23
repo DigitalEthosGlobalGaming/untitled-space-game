@@ -16,6 +16,7 @@ export const MACHINE_STATUS: Record<MachineStatus, { label: string; tone: Tone }
   noFuel: { label: 'no fuel', tone: 'warn' },
   noAir: { label: 'no air: needs O₂ in the room', tone: 'bad' },
   onFire: { label: 'on fire', tone: 'bad' },
+  burnt: { label: 'burnt out: needs repair', tone: 'bad' },
   unpowered: { label: 'no power', tone: 'bad' },
   outputFull: { label: 'output full', tone: 'warn' },
   off: { label: 'off', tone: 'info' },

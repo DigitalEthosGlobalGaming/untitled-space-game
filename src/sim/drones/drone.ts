@@ -9,6 +9,10 @@ export type DroneTask =
   /** go -> wait (charger full) -> charge. `low` = forced by a low battery (vs an idle top-up). */
   | { kind: 'recharge'; charger: number; phase: 'go' | 'wait' | 'charge'; low: boolean; unpowered: number }
   | { kind: 'repair'; tile: number; phase: 'go' | 'work' }
+  /** Repair a building damaged by fire. */
+  | { kind: 'mend'; building: number; phase: 'go' | 'work' }
+  /** Put out a burning building. */
+  | { kind: 'douse'; building: number; phase: 'go' | 'work' }
   | { kind: 'build'; site: number; phase: 'go' | 'work' }
   | { kind: 'deconstruct'; target: DeconTarget; phase: 'go' | 'work'; progress: number }
   /** Haul follows the logistics job's stage (pickup, then dropoff). */
@@ -27,7 +31,7 @@ export interface DroneNav {
   failed: boolean;
 }
 
-export type DroneActivity = 'idle' | 'move' | 'build' | 'repair' | 'deconstruct' | 'charge' | 'wait';
+export type DroneActivity = 'idle' | 'move' | 'build' | 'douse' | 'repair' | 'deconstruct' | 'charge' | 'wait';
 
 export interface DroneMind {
   task: DroneTask | null;

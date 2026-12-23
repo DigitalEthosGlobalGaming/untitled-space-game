@@ -12,6 +12,7 @@
  *   300 physics.step       — Rapier step (substeps), wall-hit collection
  *   350 salvage.post       — hull hits, explosions, captures (Core + collector zones) -> Core output (capped), ECS sync
  *   500 construction       — drop stale deconstruction marks
+ *   505 fire               — burning buildings: heat, damage, O₂ use, spread
  *   510 production         — smelters, fabricators, combustion generators (supply caps, O₂ use)
  *   600 power              — sync buildings, collector demand, balance networks
  *   690 station.breach     — doors open for drones, breaches, push/eject, ejecta recovery, O₂ producers
@@ -63,6 +64,7 @@ import type { ParentSystem } from '../sim/storyteller/parent';
 import { Storyteller, type StorytellerState } from '../sim/storyteller/storyteller';
 import { Sim } from '../sim/world';
 import { BreachSystem } from '../sim/atmosphere/breach';
+import { FireSystem } from '../sim/fire/fire';
 import { Production } from '../sim/production/production';
 import {
   CONSTRUCTION_TUNING,
@@ -70,7 +72,9 @@ import {
   DRONE_TUNING,
   GAME_CONFIG,
   GAME_SALVAGE_TUNING,
+  FIRE_TUNING,
   GAME_STREAM,
+  STREAM_GROWTH,
   GLINT_TUNING,
   POWER_TUNING,
   STORYTELLER_TUNING,
@@ -220,6 +224,8 @@ export class Game {
   readonly research: ResearchProgress;
   /** Smelters, fabricators, combustion generators (T104–T106): `machineInfo`, `smeltInfo`… */
   readonly production: Production;
+  /** Fires, and the condition of buildings they damaged (T143). */
+  readonly fire: FireSystem;
   /** Doors, breaches, push/eject of drones and piles, O₂ producers (T102/T103): `breaches()`… */
   readonly breach: BreachSystem;
   readonly coreCaps: Record<string, number>;
@@ -312,7 +318,10 @@ export class Game {
       cancelDeliveries: (site) => void this.logistics.cancelJobsTo(site),
       startArea: this.startArea(),
     });
+    this.fire = new FireSystem({ sim, station: () => this.station, coreEid: () => this.coreEid, tuning: { ...FIRE_TUNING, ...opts.fire } });
+    this.power.isDown = (eid) => this.fire.isDown(eid);
     this.drones = new DroneSystem({
+      fire: this.fire,
       sim,
       station: () => this.station,
       logistics: this.logistics,
@@ -327,6 +336,7 @@ export class Game {
       station: () => this.station,
       power: this.power,
       logistics: this.logistics,
+      fire: this.fire,
       tuning: { ...PRODUCTION_TUNING, ...opts.production },
     });
     this.breach = new BreachSystem({
@@ -342,12 +352,14 @@ export class Game {
         has: (eid, defId) => this.salvage.field.get(eid)?.def.id === defId,
       },
     });
+    this.fire.register();
     this.production.register();
     this.breach.register();
     sim.onResearchRefund((items) => this.returnToCore(items));
     sim.onDespawn((eid) => {
       this.logistics.onEntityRemoved(eid);
       this.construction.onEntityRemoved(eid);
+      this.fire.onEntityRemoved(eid);
       this.drones.onEntityRemoved(eid);
     });
 
@@ -549,7 +561,7 @@ export class Game {
       order: SystemOrder.ai - 50,
       update: (ctx) => {
         if (!this.storyteller.update(ctx.tick, ctx.rng)) return;
-        const line = this.salvage.field.config.spawnLine;
+        const line = this.salvage.field.spawnLine;
         const [lo, hi] = this.config.wreckLaneOffset;
         const z = this.coreZ + (ctx.rng.chance(0.5) ? 1 : -1) * ctx.rng.range(lo, hi);
         const laneT = Math.min(1, Math.max(0, (z - line.az) / (line.bz - line.az)));
@@ -852,6 +864,10 @@ export class Game {
       // a collector pulls into its own catch zone.
       // A collector keeps its catches in a small hold; once full it stops pulling and catching.
       const full = !isCore && this.collectorFull(eid);
+      if (isCore) {
+        const extra = Math.max(0, range - STREAM_GROWTH.fromRange);
+        this.salvage.field.grow(extra * STREAM_GROWTH.width, extra * STREAM_GROWTH.out);
+      }
       if (!isCore) this.syncCollectorZone(eid, x, z, powered && !full);
       const hopperX = isCore ? this.coreX : x;
       const hopperZ = isCore ? this.coreZ : z;

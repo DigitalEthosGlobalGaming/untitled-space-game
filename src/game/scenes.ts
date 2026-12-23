@@ -5,7 +5,7 @@
  * scene asks for it; events can still be triggered from the debug panel. They are never saved.
  */
 import { TileKind } from '../sim/grid/tileGrid';
-import { bump, getBox, STORAGE_FILTER_NONE } from '../sim/inventory/inventory';
+import { bump, getBox } from '../sim/inventory/inventory';
 import { Machine } from '../sim/production/production';
 import { store } from '../sim/ecs/world';
 import type { GameOptions } from './config';
@@ -22,7 +22,7 @@ export interface SceneDef {
 }
 
 /** Tile coordinates are those of the 48×48 grid: the starter room is 21..26, its airlock at (23, 26). */
-class SceneBuilder {
+export class SceneBuilder {
   readonly game: Game;
 
   constructor(game: Game) {
@@ -176,6 +176,34 @@ export const SCENES: readonly SceneDef[] = [
     },
   },
   {
+    id: 'fire',
+    name: 'Fire',
+    build(s) {
+      s.deck(12, 27, 35, 40);
+      // One room to burn, and one next door that the wall keeps safe.
+      s.room(14, 28, 28, 38);
+      s.tile(TileKind.Airlock, 23, 28);
+      s.room(28, 28, 34, 38);
+      s.tile(TileKind.Door, 28, 33);
+      s.air(16, 30);
+      s.air(30, 30);
+      const gen = s.machine('combustion_generator', 20, 32, { accept: 'fuel_cell' });
+      s.load(gen, 'input', 'fuel_cell', 4);
+      s.put('battery', 22, 31);
+      s.put('battery', 22, 34);
+      s.crate(20, 30, 'fuel_cell');
+      s.machine('smelter', 17, 32, { accept: 'none' });
+      s.bigCrate(17, 35, 'gear');
+      s.machine('fabricator', 24, 32);
+      s.bigCrate(24, 35, 'iron');
+      s.put('power_node', 21, 36);
+      s.put('charger', 30, 31);
+      s.put('storage_crate', 30, 35);
+      s.put('power_node', 32, 33);
+      s.drones(2);
+    },
+  },
+  {
     id: 'recycler',
     name: 'Recycler',
     build(s) {
@@ -185,24 +213,6 @@ export const SCENES: readonly SceneDef[] = [
       s.put('recycler', 28, 29);
       s.crate(28, 31, 'scrap_plate', 0);
       s.put('power_node', 25, 31);
-      s.drones(1);
-    },
-  },
-  {
-    id: 'nearest_source',
-    name: 'Nearest source',
-    build(s) {
-      s.deck(12, 27, 34, 33);
-      s.machine('fabricator', 17, 29, { recipe: 'steel_plate' });
-      const near = s.bigCrate(14, 29, 'iron');
-      // It takes nothing new, so the far iron has no reason to move here.
-      getBox(s.game.sim.world, near, 'storage')!.filter = STORAGE_FILTER_NONE;
-      s.crate(17, 32, 'steel_plate', 0);
-      const far = s.machine('smelter', 32, 29, { accept: STORAGE_FILTER_NONE });
-      s.load(far, 'output', 'iron', 12);
-      s.put('power_node', 29, 31);
-      s.put('power_node', 20, 31);
-      s.put('solar_panel_mk2', 23, 31);
       s.drones(1);
     },
   },
@@ -236,37 +246,6 @@ export const SCENES: readonly SceneDef[] = [
     },
   },
   {
-    id: 'doors',
-    name: 'Doors',
-    build(s) {
-      s.deck(12, 27, 34, 27);
-      s.room(14, 28, 20, 33);
-      s.room(20, 28, 26, 33);
-      s.room(26, 28, 32, 33);
-      s.room(20, 33, 26, 38);
-      // One door to space, one to the next room.
-      s.tile(TileKind.Door, 17, 28);
-      s.tile(TileKind.Door, 20, 30);
-      // A pair in a wall running each way.
-      for (const y of [30, 31]) s.tile(TileKind.Door, 26, y);
-      for (const x of [22, 23]) s.tile(TileKind.Door, x, 33);
-      for (const [x, y] of [
-        [16, 30],
-        [22, 30],
-        [28, 30],
-        [22, 36],
-      ] as const)
-        s.air(x, y);
-      // Work that takes the drones through all of them.
-      s.machine('fabricator', 15, 30, { recipe: 'press_gear' });
-      s.bigCrate(29, 30, 'scrap_plate');
-      s.bigCrate(23, 35, 'gear', 0);
-      s.put('power_node', 19, 32);
-      s.put('power_node', 22, 29);
-      s.drones(3);
-    },
-  },
-  {
     id: 'core_reach',
     name: 'Core reach',
     stream: true,
@@ -274,20 +253,6 @@ export const SCENES: readonly SceneDef[] = [
     build(s) {
       s.game.research.free = true;
       s.drones(1);
-    },
-  },
-  {
-    id: 'drone_contact',
-    name: 'Drone contact',
-    build(s) {
-      s.deck(14, 27, 33, 34);
-      s.machine('fabricator', 28, 29, { recipe: 'press_gear' });
-      s.bigCrate(16, 29, 'scrap_plate');
-      s.crate(24, 32, 'gear', 0);
-      s.put('power_node', 26, 31);
-      // Nothing left to carry to these: drones only have to come within reach.
-      for (const x of [17, 21]) s.filledBlueprint('drone_hub', x, 33);
-      s.drones(2);
     },
   },
   {

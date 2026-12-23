@@ -95,6 +95,9 @@ export class PowerGrid {
     this.tuning = tuning;
   }
 
+  /** Buildings that are out of order (on fire or burnt out): no supply, no draw, never powered. */
+  isDown: (eid: number) => boolean = () => false;
+
   /** Shut a generator down (supply 0) until `untilTick`. */
   setOutage(eid: number, untilTick: number): void {
     this.outages.set(eid, untilTick);
@@ -158,7 +161,7 @@ export class PowerGrid {
 
   /** Last tick: the building is in a network and its demand (if any) was served. */
   isPowered(eid: number): boolean {
-    if (!this.known.has(eid)) return false;
+    if (!this.known.has(eid) || this.isDown(eid)) return false;
     return this.system.getBuildingNetwork(eid) >= 0 && this.system.getSatisfaction(eid) === 1;
   }
 
@@ -295,10 +298,11 @@ export class PowerGrid {
     for (const [eid, until] of this.outages) if (tick >= until || !this.known.has(eid)) this.outages.delete(eid);
     for (const eid of this.known.keys()) {
       const def = this.sim.registry.buildings.at(b.def[eid]!);
-      const out = this.outages.has(eid) || this.noSky(eid, def);
+      const down = this.isDown(eid);
+      const out = down || this.outages.has(eid) || this.noSky(eid, def);
       this.system.setSupply(eid, out ? 0 : Math.min(mods.getStat(def.id, 'powerSupply'), this.supplyCap.get(eid) ?? Infinity));
       this.system.setPriority(eid, this.shedPriority(def, b.priority[eid]!));
-      this.system.setDemand(eid, mods.getStat(def.id, 'powerUse') + (this.extra.get(eid) ?? 0));
+      this.system.setDemand(eid, down ? 0 : mods.getStat(def.id, 'powerUse') + (this.extra.get(eid) ?? 0));
     }
     this.extra.clear();
     this.supplyCap.clear();

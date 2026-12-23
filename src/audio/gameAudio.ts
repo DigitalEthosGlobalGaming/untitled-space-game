@@ -17,7 +17,7 @@
  *   breach itself roars (a synthesised noise loop, outside the muffle) as long as air is leaving.
  *   The station hum follows the Core's power: it sags in a brownout and spins down when the
  *   Core's network has no power, spinning back up on recovery. Ejections whoosh, airlocks hiss,
- *   burning generators crackle (noiseSynth.ts).
+ *   fires crackle (noiseSynth.ts).
  */
 import { Howl, Howler } from 'howler';
 import type GUI from 'lil-gui';
@@ -96,12 +96,14 @@ export class GameAudio {
   private shownHumRate = 1;
   /** Effects + ambience bus input -> low-pass (breach muffle) -> Howler master (Web Audio only). */
   private fxIn: GainNode | null = null;
+  /** The ambience slider's own stage, ahead of the muffle: set the moment the slider moves. */
+  private ambientIn: GainNode | null = null;
   private muffle: BiquadFilterNode | null = null;
   private muffleK = 0;
   private readonly routed = new WeakMap<AudioNode, BusId>();
   private readonly roar = new NoiseLoop('noise', 'lowpass', 0.9);
   private readonly crackle = new NoiseLoop('crackle', 'bandpass', 0.6);
-  /** Polled a few times a second: venting breaches and burning generators (positions, strength). */
+  /** Polled a few times a second: venting breaches and fires (positions, strength). */
   private stationT = 0;
   private breachList: { x: number; z: number; pressure: number }[] = [];
   private fires: { x: number; z: number }[] = [];
@@ -148,10 +150,11 @@ export class GameAudio {
     return busDbToGain(this.settings[bus]);
   }
 
-  /** Re-apply bus levels (after a slider change). Loops pick theirs up next update. */
+  /** Re-apply bus levels (after a slider change). The effects loops pick theirs up next update. */
   applyVolumes(): void {
     Howler.volume(busDbToGain(this.settings.master));
     Howler.mute(this.settings.muted);
+    if (this.ambientIn) this.ambientIn.gain.value = this.busGain('ambient');
   }
 
   /** Something to hear while a slider moves, also when the pause menu has silenced the world. */
@@ -240,6 +243,9 @@ export class GameAudio {
     this.muffle.frequency.value = muffleCutoff(0);
     this.muffle.Q.value = 0.9;
     this.fxIn.connect(this.muffle).connect(Howler.masterGain);
+    this.ambientIn = ctx.createGain();
+    this.ambientIn.gain.value = this.busGain('ambient');
+    this.ambientIn.connect(this.fxIn);
     return this.fxIn;
   }
 
@@ -253,10 +259,10 @@ export class GameAudio {
     if (!fx) return;
     const node = (howl as unknown as { _soundById(id: number): { _node?: unknown } | null })._soundById(id)?._node;
     if (!(node instanceof AudioNode)) return;
-    const want: BusId = bus === 'sfx' || bus === 'ambient' ? 'sfx' : 'ui';
+    const want: BusId = bus === 'sfx' || bus === 'ambient' ? bus : 'ui';
     if ((this.routed.get(node) ?? 'ui') === want) return;
     node.disconnect();
-    node.connect(want === 'sfx' ? fx : Howler.masterGain);
+    node.connect(want === 'ambient' ? this.ambientIn! : want === 'sfx' ? fx : Howler.masterGain);
     this.routed.set(node, want);
   }
 
@@ -345,10 +351,10 @@ export class GameAudio {
         const at = performance.now() + Math.max(0.3, e.seconds - 0.15) * 1000;
         this.delayed.push({ at, cue: { sound: 'airlockClunk', x: e.x, z: e.z } });
       }),
-      ev.on('generator.fireOut', (e) => this.playShot('douse', e.x, e.z)),
+      ev.on('fire.out', (e) => this.playShot('douse', e.x, e.z)),
       ev.on('atmo.breach', () => (this.stationT = 0)),
       ev.on('atmo.sealed', () => (this.stationT = 0)),
-      ev.on('generator.fire', () => (this.stationT = 0)),
+      ev.on('fire.started', () => (this.stationT = 0)),
     );
   }
 
@@ -505,7 +511,8 @@ export class GameAudio {
     const target = hum.db === -Infinity ? 0 : dbToGain(def.db + hum.db + (this.paused ? -4 : 0));
     // Down slowly (a spin-down), back up a little faster.
     this.ambientGain += (target - this.ambientGain) * (sampling ? 1 : Math.min(1, dt * (target < this.ambientGain ? 0.9 : 1.5)));
-    howl.volume(Math.min(1, this.ambientGain * this.busGain('ambient')), this.ambient.id);
+    // The slider's level is on the bus (`ambientIn`); without Web Audio there is none, so it goes here.
+    howl.volume(Math.min(1, this.ambientGain * (this.ambientIn ? 1 : this.busGain('ambient'))), this.ambient.id);
     this.humRate += (hum.rate - this.humRate) * Math.min(1, dt * (hum.rate < this.humRate ? 0.8 : 1.4));
     if (Math.abs(this.humRate - this.shownHumRate) > 0.01) {
       this.shownHumRate = this.humRate;
@@ -514,7 +521,7 @@ export class GameAudio {
   }
 
   /**
-   * Breach roar + muffle and the fire crackle. Breaches and burning generators are polled a few
+   * Breach roar + muffle and the fire crackle. Breaches and fires are polled a few
    * times a second (so a loaded game sounds right); levels glide every frame.
    */
   private updateStation(dt: number): void {
@@ -524,9 +531,7 @@ export class GameAudio {
       this.stationT = 0.25;
       this.breachList = g.breach.breaches().map((b) => ({ x: b.x, z: b.z, pressure: b.pressure }));
       this.fires = [];
-      for (const eid of g.production.machines()) {
-        const st = g.production.state(eid);
-        if (st?.kind !== 'generator' || st.fireUntil < 0) continue;
+      for (const eid of g.fire.burning()) {
         const fp = g.station.grid.getBuilding(eid);
         if (fp) this.fires.push({ x: g.station.tileCenterX(fp.x) + (fp.w - 1) / 2, z: g.station.tileCenterZ(fp.y) + (fp.h - 1) / 2 });
       }

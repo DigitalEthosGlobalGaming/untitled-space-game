@@ -320,7 +320,7 @@ export const BUILDINGS = [
     group: 'Power',
     model: 'kenney/space-kit/models/machine_generator.glb',
     name: 'Combustion Generator',
-    description: 'Burns fuel for strong power. Needs air in its room and uses it up; run hard or starved of air, it can catch fire.',
+    description: 'Burns fuel for strong power. Needs air in its room and uses it up; run hard or starved of air, it can catch fire, and fire spreads.',
     footprint: { w: 2, h: 2 },
     buildCost: [
       { item: 'scrap_plate', qty: 6 },
@@ -338,8 +338,7 @@ export const BUILDINGS = [
     // fuelBuffer: fuel units it asks drones for. idleBurn: burn rate floor at no load (fraction of full).
     // minO2: room O2 pressure it needs to run; lowO2: below this it runs rough (fire risk).
     // overloadLoad: generator load (0..1) counted as overloaded (fire risk).
-    // fireChancePerMin: chance per minute of catching fire while at risk. fireSeconds: how long a
-    // fire burns (no output, fuel lost). fireO2Use: room O2 a fire burns per second.
+    // fireChancePerMin: chance per minute of catching fire while at risk (fires: FIRE_TUNING).
     stats: {
       fuelBuffer: 4,
       idleBurn: 0.15,
@@ -347,16 +346,14 @@ export const BUILDINGS = [
       lowO2: 0.12,
       overloadLoad: 0.95,
       fireChancePerMin: 0.08,
-      fireSeconds: 30,
-      fireO2Use: 0.2,
     },
   }),
   defineBuilding({
     id: 'o2_generator',
     group: 'Atmosphere',
-    model: 'kenney/space-kit/models/machine_generator.glb',
+    model: 'kenney/space-kit/models/rocket_fuelA.glb',
     name: 'O2 Generator',
-    placeholder: true,
+    description: 'Turns power into oxygen for the room it stands in. The room must be sealed.',
     footprint: { w: 2, h: 2 },
     buildCost: [
       { item: 'scrap_plate', qty: 6 },
@@ -364,8 +361,9 @@ export const BUILDINGS = [
       { item: 'gear', qty: 2 },
     ],
     buildTime: 8,
-    powerUse: 30,
-    o2Supply: 2,
+    // One Solar Panel runs it. It fills a 4×4 room in about half a minute; the Core makes 0.5.
+    powerUse: 15,
+    o2Supply: 0.6,
     tags: ['atmosphere', 'machine'],
     behaviours: ['o2_producer'],
   }),

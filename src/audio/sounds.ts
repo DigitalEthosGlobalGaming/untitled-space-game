@@ -246,7 +246,7 @@ export const EVENT_CUES: EventCueMap = {
   'smelter.smelted': (e) => at('smelted', e.x, e.z),
   'crafter.crafted': (e) => at('crafted', e.x, e.z),
   'recycler.recycled': (e) => (e.outputs.length > 0 ? at('smelted', e.x, e.z, -3) : null),
-  'generator.fire': (e) => at('generatorFire', e.x, e.z),
+  'fire.started': (e) => at('generatorFire', e.x, e.z),
 };
 
 /** Map one event to its cue (null = silent). */

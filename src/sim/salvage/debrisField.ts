@@ -26,6 +26,16 @@ export interface StreamConfig {
   maxDebris: number;
 }
 
+/** How the stream grows with the Core's reach (T148). `reach` is in tiles beyond the starting range. */
+export interface StreamGrowth {
+  /** Core beam range at which the stream still has its base size. */
+  fromRange: number;
+  /** Extra half-width of the band per tile of extra reach. */
+  width: number;
+  /** Extra distance to the spawn line and to every play bound per tile of extra reach. */
+  out: number;
+}
+
 export const DEFAULT_STREAM: StreamConfig = {
   bounds: { minX: -40, maxX: 40, minZ: -30, maxZ: 30 },
   spawnLine: { ax: -42, az: -28, bx: -42, bz: 28 },
@@ -48,6 +58,8 @@ export class DebrisField {
   private nextId: number;
   readonly physics: PhysicsWorld;
   config: StreamConfig;
+  private grownWidth = 0;
+  private grownOut = 0;
   private readonly rng: Rng;
   private readonly despawnMargin: number;
   private readonly allocId: ((defId: string) => number) | undefined;
@@ -72,6 +84,42 @@ export class DebrisField {
     this.allocId = allocId;
     this.nextId = firstId;
     this.setDefs(defs);
+  }
+
+  /**
+   * Widen the stream (derived from research each tick, so not saved). Pieces stay as close together
+   * as before: a wider band brings proportionally more of them.
+   */
+  grow(width: number, out: number): void {
+    this.grownWidth = Math.max(0, width);
+    this.grownOut = Math.max(0, out);
+  }
+
+  /** The spawn line as widened. */
+  get spawnLine(): StreamConfig['spawnLine'] {
+    const l = this.config.spawnLine;
+    if (this.grownWidth === 0 && this.grownOut === 0) return l;
+    const c = this.config;
+    const len = hypot(l.bx - l.ax, l.bz - l.az) || 1;
+    const wx = ((l.bx - l.ax) / len) * this.grownWidth;
+    const wz = ((l.bz - l.az) / len) * this.grownWidth;
+    const drift = hypot(c.driftX, c.driftZ) || 1;
+    const ox = (c.driftX / drift) * this.grownOut;
+    const oz = (c.driftZ / drift) * this.grownOut;
+    return { ax: l.ax - wx - ox, az: l.az - wz - oz, bx: l.bx + wx - ox, bz: l.bz + wz - oz };
+  }
+
+  /** The play bounds as widened. */
+  get bounds(): StreamConfig['bounds'] {
+    const b = this.config.bounds;
+    const o = this.grownOut;
+    return o === 0 ? b : { minX: b.minX - o, maxX: b.maxX + o, minZ: b.minZ - o, maxZ: b.maxZ + o };
+  }
+
+  /** Band width compared with the base one: scales the spawn rate and the cap. */
+  private get density(): number {
+    const l = this.config.spawnLine;
+    return 1 + (2 * this.grownWidth) / Math.max(1, hypot(l.bx - l.ax, l.bz - l.az));
   }
 
   setDefs(defs: readonly DebrisDef[]): void {
@@ -143,9 +191,10 @@ export class DebrisField {
 
   /** Ambient spawning for one tick. */
   update(dt: number, tick: number): void {
-    this.spawnAcc += this.config.spawnRate * dt;
+    const more = this.density;
+    this.spawnAcc += this.config.spawnRate * more * dt;
     while (this.spawnAcc >= 1) {
-      if (this.list.length >= this.config.maxDebris) {
+      if (this.list.length >= this.config.maxDebris * more) {
         this.spawnAcc = 1; // hold one spawn pending until there's room
         break;
       }
@@ -167,8 +216,9 @@ export class DebrisField {
   spawnOnStream(def: DebrisDef, tick: number, speedMul: number, laneT?: number): number {
     const c = this.config;
     const t = laneT ?? this.rng();
-    const x = c.spawnLine.ax + (c.spawnLine.bx - c.spawnLine.ax) * t;
-    const z = c.spawnLine.az + (c.spawnLine.bz - c.spawnLine.az) * t;
+    const line = this.spawnLine;
+    const x = line.ax + (line.bx - line.ax) * t;
+    const z = line.az + (line.bz - line.az) * t;
     const baseSpeed = hypot(c.driftX, c.driftZ);
     const heading = atan2(c.driftZ, c.driftX) + randRange(this.rng, -c.angleJitter, c.angleJitter);
     const speed = baseSpeed * speedMul * (1 + randRange(this.rng, -c.speedJitter, c.speedJitter));
@@ -237,7 +287,7 @@ export class DebrisField {
   }
 
   isOutOfBounds(x: number, z: number): boolean {
-    const b = this.config.bounds;
+    const b = this.bounds;
     const m = this.despawnMargin;
     return x < b.minX - m || x > b.maxX + m || z < b.minZ - m || z > b.maxZ + m;
   }

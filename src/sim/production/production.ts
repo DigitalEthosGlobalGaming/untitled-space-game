@@ -18,8 +18,8 @@
  * Combustion generator: burns one fuel unit at a time (`fuel` seconds of full output), slower at
  * part load (`idleBurn` floor). It needs room O₂ (`minO2`) and burns it (`o2Use` × load). Without
  * fuel or air its supply is capped at 0. Run overloaded or low on O₂, it may catch fire (seeded
- * RNG, `fireChancePerMin`): no output for `fireSeconds`, the fuel burning is lost, the fire burns
- * room O₂.
+ * RNG, `fireChancePerMin`), which loses the fuel it was burning; sim/fire runs the fire itself. Any
+ * machine that is burning or burnt out makes nothing.
  *
  * Recycler (T109): the player picks one item; its input requests it from logistics at its own
  * priority (default 0, the lowest request, so it pulls from every output and crate). Each unit is
@@ -55,6 +55,7 @@ import {
   type ItemCounts,
 } from '../inventory/inventory';
 import type { Logistics } from '../logistics/logistics';
+import type { FireSystem } from '../fire/fire';
 import type { PowerGrid } from '../power/powerGrid';
 import type { Station } from '../station/station';
 import type { Sim } from '../world';
@@ -65,12 +66,8 @@ declare module '../../core/events' {
     'smelter.smelted': { eid: number; item: string; outputs: ItemQty[]; x: number; z: number };
     /** A fabricator finished one craft of `recipe`. */
     'crafter.crafted': { eid: number; recipe: string; outputs: ItemQty[]; x: number; z: number };
-    /** A combustion generator caught fire (`cause`: run overloaded, or starved of O₂). */
-    'generator.fire': { eid: number; x: number; z: number; cause: 'overload' | 'lowO2'; seconds: number };
     /** A combustion generator took one unit of fuel `item` from its input to burn. */
     'generator.burned': { eid: number; item: string };
-    /** The fire went out; the generator can run again. */
-    'generator.fireOut': { eid: number; x: number; z: number };
     /** A recycler consumed one `item`; `outputs` = the scrap it gave (may be empty). */
     'recycler.recycled': { eid: number; item: string; outputs: ItemQty[]; x: number; z: number };
     /** A machine's status changed (see MachineStatus). */
@@ -101,12 +98,13 @@ export type MachineKind = 'smelter' | 'crafter' | 'generator' | 'recycler';
  * - `noRecipe`: a fabricator with no recipe set.
  * - `noFuel`: a generator with nothing to burn.
  * - `noAir`: a generator in a room without enough O₂ (or outside).
- * - `onFire`: a generator burning; no output until it goes out.
+ * - `onFire`: burning; no output until it goes out (see sim/fire).
+ * - `burnt`: burnt out; no output until drones repair it.
  * - `unpowered`: its network didn't serve its draw last tick.
  * - `outputFull`: the output box is at capacity (drones haul it away).
  * - `off`: input set to 'none'.
  */
-export type MachineStatus = 'working' | 'noInput' | 'noRecipe' | 'noFuel' | 'noAir' | 'onFire' | 'unpowered' | 'outputFull' | 'off';
+export type MachineStatus = 'working' | 'noInput' | 'noRecipe' | 'noFuel' | 'noAir' | 'onFire' | 'burnt' | 'unpowered' | 'outputFull' | 'off';
 
 export interface MachineState {
   kind: MachineKind;
@@ -120,8 +118,6 @@ export interface MachineState {
   progress: number;
   /** Generator: seconds of full-load burn left. */
   burn: number;
-  /** Generator: tick the fire goes out (-1 = not burning). */
-  fireUntil: number;
   status: MachineStatus;
 }
 
@@ -148,6 +144,7 @@ export interface ProductionOptions {
   sim: Sim;
   station: () => Station;
   power: PowerGrid;
+  fire: FireSystem;
   logistics: Logistics;
   tuning: ProductionTuning;
 }
@@ -188,10 +185,8 @@ export interface MachineInfo {
   output: ItemCounts;
   /** Output box capacity. */
   outputCapacity: number;
-  /** Generator: seconds of full-load burn left; fire; room O₂ pressure at the generator. */
+  /** Generator: seconds of full-load burn left; room O₂ pressure at the generator. */
   burnLeft?: number;
-  onFire?: boolean;
-  fireSecondsLeft?: number;
   o2?: number;
 }
 
@@ -218,6 +213,7 @@ export class Production {
   private readonly sim: Sim;
   private readonly station: () => Station;
   private readonly power: PowerGrid;
+  private readonly fire: FireSystem;
   private readonly logistics: Logistics;
   /** Atmosphere emitter ids this module set last tick (eids), to clear stale ones. */
   private emitters = new Set<number>();
@@ -226,6 +222,7 @@ export class Production {
     this.sim = o.sim;
     this.station = o.station;
     this.power = o.power;
+    this.fire = o.fire;
     this.logistics = o.logistics;
     this.tuning = o.tuning;
   }
@@ -260,7 +257,7 @@ export class Production {
             ? this.tuning.defaultRecyclerItem
             : null;
     addComponent(w, eid, Machine, {
-      state: { kind, accept, recipe: null, current: null, progress: 0, burn: 0, fireUntil: -1, status: kind === 'crafter' ? 'noRecipe' : 'noInput' },
+      state: { kind, accept, recipe: null, current: null, progress: 0, burn: 0, status: kind === 'crafter' ? 'noRecipe' : 'noInput' },
     });
     const priority = kind === 'recycler' ? this.clampPriority(this.tuning.recyclerPriority) : this.tuning.inputPriority;
     setBox(w, eid, 'input', makeBox({ caps: {}, priority }));
@@ -365,8 +362,6 @@ export class Production {
       info.progress = fuel > 0 ? Math.min(1, st.burn / fuel) : 0;
       info.duration = fuel;
       info.burnLeft = st.burn;
-      info.onFire = st.fireUntil >= 0;
-      info.fireSecondsLeft = st.fireUntil >= 0 ? Math.max(0, (st.fireUntil - this.sim.tick) * this.dt) : 0;
       info.o2 = this.o2At(eid);
     }
     return info;
@@ -469,10 +464,6 @@ export class Production {
 
   // ------------------------------------------------------------------ per tick
 
-  private get dt(): number {
-    return this.sim.context().dt;
-  }
-
   update(ctx: SimContext): void {
     const w = ctx.world;
     const ms = store(w, Machine);
@@ -483,7 +474,11 @@ export class Production {
       if (!st || !def || !this.station().grid.getBuilding(eid)) continue;
       const prev = st.status;
       let o2Rate = 0;
-      if (st.kind === 'smelter') o2Rate = this.runSmelter(ctx, eid, st, def);
+      if (this.fire.isDown(eid)) {
+        // The fuel in a burning generator is lost; the fire uses the room's air itself.
+        if (st.kind === 'generator') Object.assign(st, { burn: 0, current: null });
+        st.status = this.fire.isBurning(eid) ? 'onFire' : 'burnt';
+      } else if (st.kind === 'smelter') o2Rate = this.runSmelter(ctx, eid, st, def);
       else if (st.kind === 'crafter') o2Rate = this.runCrafter(ctx, eid, st, def);
       else if (st.kind === 'recycler') o2Rate = this.runRecycler(ctx, eid, st, def);
       else o2Rate = this.runGenerator(ctx, eid, st, def);
@@ -654,18 +649,6 @@ export class Production {
     const buffer = Math.max(1, Math.floor(stat('fuelBuffer')));
     input.caps = this.acceptCaps(input, st.accept, buffer, this.fuelItems().map((f) => f.item));
     input.priority = this.tuning.inputPriority;
-    const [x, z] = this.posOf(eid);
-
-    // On fire: no output until it goes out; the fire burns room O₂.
-    if (st.fireUntil >= 0) {
-      if (ctx.tick < st.fireUntil) {
-        this.power.limitSupply(eid, 0);
-        st.status = 'onFire';
-        return this.o2At(eid) > 0 ? stat('fireO2Use') : 0;
-      }
-      st.fireUntil = -1;
-      ctx.events.emit('generator.fireOut', { eid, x, z });
-    }
 
     const o2 = this.o2At(eid);
     if (o2 < stat('minO2')) {
@@ -699,35 +682,21 @@ export class Production {
       const perMin = Math.min(1, Math.max(0, stat('fireChancePerMin')));
       const p = 1 - pow(1 - perMin, ctx.dt / 60);
       if (p > 0 && ctx.rng.chance(p)) {
-        this.ignite(eid, st, stat('fireSeconds'), overloaded ? 'overload' : 'lowO2');
-        return stat('fireO2Use');
+        this.fire.ignite(eid, overloaded ? 'overload' : 'lowO2');
+        return 0;
       }
     }
     return stat('o2Use') * rate;
-  }
-
-  private ignite(eid: number, st: MachineState, fireSeconds: number, cause: 'overload' | 'lowO2'): void {
-    const seconds = Math.max(0, fireSeconds);
-    const [x, z] = this.posOf(eid);
-    st.fireUntil = this.sim.tick + Math.max(1, Math.round(seconds / this.dt));
-    st.burn = 0;
-    st.current = null;
-    st.status = 'onFire';
-    this.power.limitSupply(eid, 0);
-    this.sim.events.emit('generator.fire', { eid, x, z, cause, seconds });
   }
 
   /** Debug ('debug.startFire'): set a generator alight, a running one if there is one. False if there is none to burn. */
   startFire(): boolean {
     const all = this.machines().filter((eid) => {
       const st = this.state(eid);
-      return st?.kind === 'generator' && st.fireUntil < 0;
+      return st?.kind === 'generator' && !this.fire.isDown(eid);
     });
     const eid = all.find((e) => this.state(e)!.status === 'working') ?? all[0];
-    const def = eid === undefined ? undefined : this.buildingDef(eid);
-    if (eid === undefined || !def) return false;
-    this.ignite(eid, this.state(eid)!, this.sim.modifiers.getStat(def.id, 'fireSeconds'), 'overload');
-    return true;
+    return eid !== undefined && this.fire.ignite(eid, 'overload');
   }
 
   // ------------------------------------------------------------------ helpers
